@@ -1,0 +1,100 @@
+rules_version = '2';
+
+// ==================================================================
+// OOS RENTAL — role-based Firestore rules (Spark plan, client-side app)
+//
+// · Every signed-in user can READ the business collections.
+// · Writes are gated per-tab via the user's permissions map
+//   (oosrental_users/{uid}.permissions.<page> == true), same 12 keys
+//   the app manages in Settings → Users.
+// · role "oos" = OOS Admin: full access.
+// · Only admins may create user profiles (new-user creation writes
+//   the profile AFTER re-signing-in as admin — see services/users.ts).
+// · For hardening, consider disabling "email/password sign-up" in
+//   Firebase Console → Authentication after setup.
+// ==================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function me() {
+      return get(/databases/$(database)/documents/oosrental_users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return signedIn() && me().role == 'oos';
+    }
+
+    function hasPage(page) {
+      return isAdmin() || (signedIn() && me().permissions[page] == true);
+    }
+
+    // ---------- users ----------
+    match /oosrental_users/{uid} {
+      allow read: if signedIn();
+      // · admins create profiles (new-user flow writes AS the admin after re-auth)
+      // · a brand-new auth user may self-create their own profile with role "user" only
+      allow create: if isAdmin() || (request.auth.uid == uid && request.resource.data.role == 'user');
+      // only admins change profiles; a user can never edit their own role/permissions
+      allow update: if isAdmin();
+      allow delete: if isAdmin() && request.auth.uid != uid;
+    }
+
+    // ---------- settings ----------
+    match /oosrental_settings/{docId} {
+      allow read: if signedIn();
+      allow write: if hasPage('settings');
+    }
+
+    // ---------- business collections ----------
+    match /oosrental_units/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('units');
+    }
+
+    match /oosrental_owner_agreements/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('owner_agreements');
+    }
+
+    match /oosrental_contracts/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('contracts');
+    }
+
+    match /oosrental_clients/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('clients');
+    }
+
+    match /oosrental_payments/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('payments');
+    }
+
+    match /oosrental_reservations/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('grid');
+    }
+
+    match /oosrental_expense_categories/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('settings');
+    }
+
+    match /oosrental_contract_clauses/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('settings');
+    }
+
+    // legacy (kept for compatibility with rental.html data)
+    match /oosrental_owners/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+  }
+}

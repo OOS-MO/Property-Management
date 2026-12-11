@@ -1,0 +1,200 @@
+/* hallmark v2.0.0 · floor: tokens/no-transition-all/focus-visible/reduced-motion/clip/1fr-grids · identity: Light ERP (by request) · icons: Lucide, no emoji (11) · labels: sentence case, untracked (54) · figures: mono tabular (waive 64 — money is the material) */
+/* critique: single-accent light ERP over #F7F8FA, structure drawn with hairlines per Retool analysis; no card-in-card, one primary pill, no purple-blue gradient fills */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface2: #f4f6fa;
+  --surface3: #ebeff5;
+  --border: #e4e8ef;
+  --border2: #d5dbe5;
+  --text: #1b2437;
+  --text2: #5b6b84;
+  --text3: #94a1b6;
+  --accent: #5b5fc7;
+  --accent2: #4f53b8;
+  --accentfade: rgba(91, 95, 199, 0.09);
+  --green: #16a34a;
+  --red: #e5484d;
+  --blue: #2f6feb;
+  --orange: #f76b15;
+  --purple: #9a58f5;
+  --teal: #0d9488;
+  --amber: #d97706;
+  --cyan: #0e7fae;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 12px rgba(16, 24, 40, 0.05);
+  --shadow-lg: 0 4px 10px rgba(16, 24, 40, 0.05), 0 14px 34px rgba(16, 24, 40, 0.08);
+  --shadow-glow: 0 0 0 3px rgba(91, 95, 199, 0.14);
+}
+
+/* Floor 34: clip, never hidden */
+html,
+body {
+  overflow-x: clip;
+}
+
+html[lang='ar'] body,
+html[lang='ar'] button,
+html[lang='ar'] input,
+html[lang='ar'] select,
+html[lang='ar'] textarea {
+  font-family: 'Cairo', 'IBM Plex Sans', sans-serif;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* keep Latin figures / codes left-to-right inside RTL layouts */
+.num,
+.mono,
+.ltr {
+  direction: ltr;
+  unicode-bidi: embed;
+}
+.num,
+.mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Focus visibility (Floor 26a/15) — instant ring on keyboard focus */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-glow);
+  border-radius: 6px;
+}
+
+/* Reduced motion (Floor 27) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Scrollbars */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd3e0;
+  border-radius: 5px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #afbacb;
+}
+
+/* Amenities chips */
+.amenity-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface2);
+  border: 1px solid var(--border2);
+  color: var(--text2);
+  border-radius: 20px;
+  padding: 2px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  margin: 2px;
+}
+
+/* Clause editor */
+.clause-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  background: var(--surface);
+}
+.clause-box.locked {
+  background: var(--surface2);
+}
+.clause-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.clause-title {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+/* Aging segments (statements later phases reuse) */
+.aging-bar {
+  display: flex;
+  height: 30px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border2);
+}
+.aging-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* Print window pages */
+@page {
+  size: A4;
+}
+
+@keyframes modalIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* In-page printing (Ctrl+P): expand clipped tables, keep flow visible */
+@media print {
+  .overflow-auto,
+  [class*='max-h'] {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  main {
+    padding: 0 !important;
+  }
+  body {
+    background: #fff;
+  }
+}

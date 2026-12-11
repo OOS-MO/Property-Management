@@ -1,0 +1,13 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "oosrental_payments",
+      "queryProfile": "COLLECTION",
+      "fields": [
+        { "fieldPath": "unitId", "order": "ASCENDING" },
+        { "fieldPath": "receiptNo", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

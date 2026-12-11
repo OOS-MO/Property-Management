@@ -1,0 +1,93 @@
+// ==================================================================
+// BOOTSTRAP RULES — deploy these ONLY for the very first login
+// (admin / admin123), then switch back to firestore.rules.
+//
+//   firebase deploy --only firestore:rules --config firebase.json
+//
+// The bootstrap variant additionally allows a brand-new auth user to
+// self-create their own profile as role "oos" — required exactly once
+// to create the first OOS Admin. Everything else is identical to the
+// production rules.
+// ==================================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function me() {
+      return get(/databases/$(database)/documents/oosrental_users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return signedIn() && me().role == 'oos';
+    }
+
+    function hasPage(page) {
+      return isAdmin() || (signedIn() && me().permissions[page] == true);
+    }
+
+    match /oosrental_users/{uid} {
+      allow read: if signedIn();
+      // BOOTSTRAP: first-ever admin may self-create with role "oos".
+      // After the first login, deploy firestore.rules (production) which
+      // restricts self-create to role "user".
+      allow create: if isAdmin() || (request.auth.uid == uid && request.resource.data.role in ['oos', 'user']);
+      allow update: if isAdmin();
+      allow delete: if isAdmin() && request.auth.uid != uid;
+    }
+
+    match /oosrental_settings/{docId} {
+      allow read: if signedIn();
+      allow write: if hasPage('settings');
+    }
+
+    match /oosrental_units/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('units');
+    }
+
+    match /oosrental_owner_agreements/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('owner_agreements');
+    }
+
+    match /oosrental_contracts/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('contracts');
+    }
+
+    match /oosrental_clients/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('clients');
+    }
+
+    match /oosrental_payments/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('payments');
+    }
+
+    match /oosrental_reservations/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('grid');
+    }
+
+    match /oosrental_expense_categories/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('settings');
+    }
+
+    match /oosrental_contract_clauses/{id} {
+      allow read: if signedIn();
+      allow write: if hasPage('settings');
+    }
+
+    match /oosrental_owners/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+  }
+}
