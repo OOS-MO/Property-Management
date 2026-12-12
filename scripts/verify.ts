@@ -78,3 +78,31 @@ assert('paid installment recomputed from receipts', paidSched[0].status === 'pai
 assert('postedAt survives re-marking', paidSched[0].postedAt === '2026-12-11', paidSched[0].postedAt);
 
 console.log('\nVerification finished.');
+
+// ---- Phase 1 additions ----
+// 1 — schedule anchored on start day 29/30/31, clamped to month end, no drift
+{
+  const mk = (from: string, to: string) => generateSchedule({ type: 'long', dateFrom: from, dateTo: to, rent: 1000 }, from).map((i) => i.dueDate);
+  const a = mk('2026-01-31', '2026-06-30');
+  assert('start 31/01 → 28/02, 31/03, 30/04', a.join(',') === '2026-01-31,2026-02-28,2026-03-31,2026-04-30,2026-05-31', a);
+  const b = mk('2027-12-29', '2028-04-28');
+  assert('start 29/12 leap year → 29/02/2028', b.join(',') === '2027-12-29,2028-01-29,2028-02-29,2028-03-29', b);
+}
+// 2 — contract commission overrides agreement/unit
+{
+  const pay: Payment = { id: 'x', type: 'income', date: '2026-12-11', amount: 1000, category: 'Rent', contractId: 'c9', unitId: 'u2' };
+  const { commissionForPayment } = await import('../src/lib/schedule');
+  const c9 = { ...contract, id: 'c9', commissionPct: 10 };
+  assert('contract commission 10% → 100', commissionForPayment(pay, units[1], c9, agreements) === 100);
+}
+// 3 — cash balance ignores non-cash deposit application
+{
+  const { figures } = await import('../src/lib/analytics');
+  const pays: Payment[] = [
+    { id: 'a', type: 'income', date: '2026-12-01', amount: 1000, category: 'Deposit', contractId: 'c1', unitId: 'u2' },
+    { id: 'b', type: 'expense', date: '2026-12-02', amount: 400, category: 'Deposit Applied', method: 'Adjustment — No Cash', unitId: 'u2' },
+  ];
+  const f = figures([], [], pays, units, { from: '2026-12-01', to: '2026-12-31' });
+  assert('cash balance = 1000 (non-cash excluded)', f.cashBalance === 1000, f.cashBalance);
+  assert('Deposit Applied not an expense', f.expenses === 0, f.expenses);
+}

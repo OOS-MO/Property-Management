@@ -6,3 +6,4 @@ dist
 .DS_Store
 .firebaserc*
 firebase-debug.log
+.env.example

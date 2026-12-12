@@ -322,6 +322,8 @@ export function figures(
   let cashOut = 0;
   let depositsHeld = 0;
   payments.forEach((pay) => {
+    // "Adjustment — No Cash" entries (e.g. deposit applied to damages) never move cash
+    if (isNonCashAdjustment(pay)) return;
     const amt = Number(pay.amount || 0);
     if (pay.type === 'income') {
       cashIn += amt;
@@ -480,7 +482,7 @@ export function cashTrend(contracts: Contract[], reservations: Reservation[], pa
     payments.forEach((p) => {
       if (monthKey(p.date) !== key) return;
       if (p.type === 'income' && !isDeposit(p)) collected += Number(p.amount || 0);
-      else if (p.type === 'expense') expenses += Number(p.amount || 0);
+      else if (p.type === 'expense' && !isDepositSettlement(p)) expenses += Number(p.amount || 0);
     });
     out.push({
       key,
@@ -537,7 +539,7 @@ export function unitPerformance(
           collected += Number(pay.amount || 0);
           const con = pay.contractId ? contracts.find((c) => c.id === pay.contractId) : undefined;
           commission += commissionForPayment(pay, u, con);
-        } else if (pay.type === 'expense') {
+        } else if (pay.type === 'expense' && !isDepositSettlement(pay)) {
           expenses += Number(pay.amount || 0);
         }
       });
@@ -582,7 +584,7 @@ export function incomeByCategory(payments: Payment[], p: Period, label: (cat: st
 export function expensesByCategory(payments: Payment[], p: Period, label: (pay: Payment) => string): CategoryTotal[] {
   const m = new Map<string, { amount: number; count: number }>();
   payments.forEach((pay) => {
-    if (pay.type !== 'expense' || !inPeriod(pay.date, p)) return;
+    if (pay.type !== 'expense' || isDepositSettlement(pay) || !inPeriod(pay.date, p)) return;
     const k = label(pay) || '—';
     const v = m.get(k) || { amount: 0, count: 0 };
     v.amount += Number(pay.amount || 0);

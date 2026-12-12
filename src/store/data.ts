@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { registerCommissionDataSource } from '../lib/schedule';
 import { collection, getDocs } from 'firebase/firestore';
 import { db, isLocalMode, NS } from '../firebase/client';
 import { readLocalCollection } from '../lib/localDatabase';
@@ -131,3 +132,5 @@ export const useDataStore = create<DataState>((set, get) => ({
     if (get().sync !== s) set({ sync: s });
   },
 }));
+
+registerCommissionDataSource(() => useDataStore.getState());
