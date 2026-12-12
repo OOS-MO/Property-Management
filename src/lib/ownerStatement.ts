@@ -1,6 +1,7 @@
 import type { ExpenseCategory, OwnerAgreement, Payment, Unit } from '../types/models';
-import { unitCode, unitCommissionPct } from './codes';
-import { commissionForPayment } from './schedule';
+import { unitCode } from './codes';
+import type { Contract } from '../types/models';
+import { commissionForPayment, commissionPctFor } from './schedule';
 import { catLabel, expenseCategoryName } from '../services/payments';
 import { isDeposit, isDepositSettlement, isDepositTransfer } from './analytics';
 import { keyHolderFeeCharges } from './stays';
@@ -46,6 +47,8 @@ export interface BuildOwnerStatementParams {
   payments: Payment[];
   units: Unit[];
   agreements: OwnerAgreement[];
+  /** contracts (optional) — lets a contract-level commission % override the agreement/unit rate */
+  contracts?: Contract[];
   expenseCategories: ExpenseCategory[];
   /** unit ids in scope — empty array means "no units" */
   unitIds: string[];
@@ -56,7 +59,7 @@ export interface BuildOwnerStatementParams {
 }
 
 export function buildOwnerStatement(p: BuildOwnerStatementParams): { rows: StatementMovementRow[]; totals: OwnerStatementTotals } {
-  const { payments, units, agreements, expenseCategories, unitIds, from, to, lang, t } = p;
+  const { payments, units, agreements, contracts = [], expenseCategories, unitIds, from, to, lang, t } = p;
   const ids = new Set(unitIds);
 
   const movs: {
@@ -84,11 +87,12 @@ export function buildOwnerStatement(p: BuildOwnerStatementParams): { rows: State
         desc: pay.notes || catLabel(cat, t), dr: 0, cr: Number(pay.amount || 0),
         sortKey: pay.date + '_1_' + (pay.receiptNo || ''),
       });
-      const comm = commissionForPayment(pay, u);
+      const con = pay.contractId ? contracts.find((x) => x.id === pay.contractId) : undefined;
+      const comm = commissionForPayment(pay, u, con, agreements);
       if (comm > 0) {
         movs.push({
           date: pay.date, receipt: pay.receiptNo || '', type: 'Commission', unit: code, method: pay.method || '',
-          desc: `${t('commissionI')} (${(u ? unitCommissionPct(u) : 0).toFixed(1)}%)`, dr: comm, cr: 0,
+          desc: `${t('commissionI')} (${commissionPctFor(pay, u, con, agreements).toFixed(1)}%)`, dr: comm, cr: 0,
           sortKey: pay.date + '_2_' + (pay.receiptNo || ''),
         });
       }

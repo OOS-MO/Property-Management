@@ -9,10 +9,10 @@ import { brandLines, brandTitle } from '../brand';
 export function openPrintWindow(title: string, body: string, width = 880, height = 960): void {
   const w = window.open('', '_blank', `width=${width},height=${height}`);
   if (!w) return;
-  w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>${esc(title)}</title>
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"/><link rel="preconnect" href="https://fonts.googleapis.com"/><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet"/><title>${esc(title)}</title>
     <style>
       *{box-sizing:border-box;margin:0;padding:0}
-      body{font-family:Arial,'Cairo',sans-serif;padding:38px;color:#111;max-width:800px;margin:0 auto;font-size:13px}
+      body{font-family:'Cairo','Segoe UI',Tahoma,Arial,sans-serif;padding:38px;color:#111;max-width:800px;margin:0 auto;font-size:13px}
       .receipt-header{display:flex;align-items:center;justify-content:space-between;border-bottom:3px double #333;padding-bottom:18px;margin-bottom:20px}
       .logo-block{display:flex;align-items:center;gap:14px}
       .logo-block img{max-height:80px;max-width:200px}

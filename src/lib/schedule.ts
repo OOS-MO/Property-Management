@@ -1,18 +1,29 @@
-import type { Clause, Contract, Installment, Payment, Unit } from '../types/models';
-import { addMonthsISO, monthsBetween, todayISO } from './format';
+import type { Clause, Contract, Installment, OwnerAgreement, Payment, Unit } from '../types/models';
+import { monthsBetween, todayISO } from './format';
 import { unitAddress, unitCode, unitCommissionPct } from './codes';
 
 /* ============================================================
    RENT SCHEDULE — auto-generated on contract activation.
    Long term: monthly installments ANCHORED to the contract start
-   date. When no explicit payment day is configured the start
-   date's day-of-month is used, so a contract starting 10/12/2026
-   bills on the 10th of every month (10/12/2026 → 10/01/2027 → …)
-   and never shifts to month-end. When a payment day (1..28) is
-   configured, the first installment is the first occurrence of
-   that day ON or AFTER the start date.
+   date. Every installment is computed from the ORIGINAL anchor day
+   (never from the previous installment), clamped to the month end:
+     start 31/01 → 31/01, 28/02, 31/03, 30/04 …   (no drift)
+     start 29/12 → 29/12, 29/01, 28/02 (29/02 leap), 29/03 …
+   When an explicit payment day (1..28) is configured, the first
+   installment is the first occurrence of that day ON or AFTER the
+   start date.
    Short term: single charge on arrival.
    ============================================================ */
+
+function isoOf(y: number, m: number, day: number): string {
+  return `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** the `day`-th of month (y, m) clamped to the last day of that month */
+function clampedISO(y: number, m: number, day: number): string {
+  const dim = new Date(y, m + 1, 0).getDate();
+  return isoOf(y, m, Math.min(day, dim));
+}
 
 export function generateSchedule(contract: Partial<Contract>, postedAt?: string): Installment[] {
   const sched: Installment[] = [];
@@ -23,16 +34,20 @@ export function generateSchedule(contract: Partial<Contract>, postedAt?: string)
       const y = d.getFullYear();
       const m = d.getMonth();
       const startDay = d.getDate();
-      // anchor to the start date when no explicit payment day is set
-      const day = Math.min(28, Math.max(1, Number(contract.paymentDay || startDay || 1)));
-      const dayStr = String(day).padStart(2, '0');
-      const monthStr = String(m + 1).padStart(2, '0');
-      let cursor = startDay <= day ? `${y}-${monthStr}-${dayStr}` : addMonthsISO(`${y}-${monthStr}-${dayStr}`, 1);
-      let count = 0;
-      while (cursor <= contract.dateTo && count < 120) {
-        sched.push({ dueDate: cursor, postedAt: sched.length === 0 ? postedAt || cursor : cursor, amount: rent, paidAmount: 0, status: 'due' });
-        cursor = addMonthsISO(cursor, 1);
-        count++;
+      const explicit = Math.min(28, Math.max(0, Number(contract.paymentDay || 0)));
+      const anchorDay = explicit || startDay;
+      // explicit day earlier than the start day → first due date is next month
+      const firstOffset = explicit && startDay > explicit ? 1 : 0;
+      for (let k = 0; k < 120; k++) {
+        const due = clampedISO(y, m + firstOffset + k, anchorDay);
+        if (due > contract.dateTo) break;
+        sched.push({
+          dueDate: due,
+          postedAt: sched.length === 0 ? postedAt || due : due,
+          amount: rent,
+          paidAmount: 0,
+          status: 'due',
+        });
       }
     }
   } else if (Number(contract.total || 0) > 0 && contract.dateFrom) {
@@ -174,11 +189,57 @@ function clauseAutoTextParts(cl: Clause, ctx: ClauseContext, lang: 'ar' | 'en'):
   }
 }
 
-/** commission taken on a payment — unit commission by contract type */
-export function commissionForPayment(p: Payment, unit?: Unit | null, contract?: Contract | null): number {
-  if (!unit) return 0;
-  let ctype: 'long' | 'short' | null = null;
-  if (p.contractId && contract) ctype = contract.type || null;
-  else if (p.reservationId) ctype = 'short';
-  return Number(p.amount || 0) * (unitCommissionPct(unit, ctype) / 100);
+/* ============================================================
+   COMMISSION — ONE rule used by every screen (statements,
+   dashboard, reports, client report, portal):
+     1. the contract's own commission % (copied from the owner
+        agreement when the contract was created) — long/short
+        contract payments;
+     2. otherwise the owner agreement ACTIVE on the payment date,
+        by stay type (reservation = short, contract = its type);
+     3. otherwise the unit's commission % (legacy fallback).
+   ============================================================ */
+
+/** lets the data store feed agreements/contracts to commission lookups without a
+ *  hard import (keeps this module usable from headless scripts) */
+let dataSource: () => { agreements: OwnerAgreement[]; contracts: Contract[] } = () => ({ agreements: [], contracts: [] });
+export function registerCommissionDataSource(fn: typeof dataSource): void {
+  dataSource = fn;
+}
+
+function agreementOnDate(unitId: string, iso: string, agreements: OwnerAgreement[]): OwnerAgreement | undefined {
+  const list = agreements.filter((a) => a.unitId === unitId);
+  const active = list.find((a) => a.status === 'active' && (!a.startDate || iso >= a.startDate) && (!a.endDate || iso <= a.endDate));
+  return active || list.find((a) => a.status === 'active');
+}
+
+/** effective commission percentage for a payment */
+export function commissionPctFor(
+  p: Payment,
+  unit?: Unit | null,
+  contract?: Contract | null,
+  agreements?: OwnerAgreement[],
+): number {
+  const con = contract || (p.contractId ? dataSource().contracts.find((c) => c.id === p.contractId) : undefined);
+  if (con && con.commissionPct !== undefined && con.commissionPct !== null) return Number(con.commissionPct) || 0;
+
+  const ctype: 'long' | 'short' | null = con ? con.type || 'long' : p.reservationId ? 'short' : null;
+  const unitId = p.unitId || con?.unitId || '';
+  const ag = unitId ? agreementOnDate(unitId, p.date || '', agreements || dataSource().agreements) : undefined;
+  if (ag) {
+    if (ctype === 'short') return Number(ag.commissionShort ?? 0);
+    if (ctype === 'long') return Number(ag.commissionLong ?? 0);
+  }
+  return unit ? unitCommissionPct(unit, ctype) : 0;
+}
+
+/** commission taken on a payment */
+export function commissionForPayment(
+  p: Payment,
+  unit?: Unit | null,
+  contract?: Contract | null,
+  agreements?: OwnerAgreement[],
+): number {
+  if (!unit && !contract && !p.contractId) return 0;
+  return Number(p.amount || 0) * (commissionPctFor(p, unit, contract, agreements) / 100);
 }

@@ -1,3 +1,4 @@
+import { buildOwnerDirectory } from './owners';
 import type { Client, Contract, ExpenseCategory, OwnerAgreement, Payment, Reservation, Unit } from '../types/models';
 import { useDataStore } from '../store/data';
 import { fetchOwnerPayments } from '../services/queries';
@@ -109,15 +110,25 @@ export async function loadOwnerPortalBundle(token: string): Promise<OwnerPortalB
   const agreement = await source.findAgreementByToken(token);
   if (!agreement) return null;
   const ownerName = agreement.ownerName || '';
-  const ownerUnits = ref.units.filter((u) => (u.ownerName || u.owner) === ownerName);
+  // the same person may be spelled differently or sit on several agreements:
+  // resolve the owner through the directory so ALL of their units are covered
+  const dir = buildOwnerDirectory(ref.agreements, ref.units);
+  const rec = dir.find((o) => o.unitIds.includes(agreement.unitId) || o.names.includes(ownerName));
+  const ownerUnitIds = new Set(rec ? rec.unitIds : []);
+  const ownerUnits = ref.units.filter((u) => ownerUnitIds.has(u.id) || (u.ownerName || u.owner) === ownerName);
   const unitIds = ownerUnits.map((u) => u.id);
-  const payments = await source.fetchPayments(ownerName, unitIds);
+  const payMap = new Map<string, Payment>();
+  for (const n of rec?.names.length ? rec.names : [ownerName]) {
+    (await source.fetchPayments(n, unitIds)).forEach((p) => payMap.set(p.id, p));
+  }
+  const payments = [...payMap.values()];
 
   const lang = useLangStore.getState().lang;
   const statement = buildOwnerStatement({
     payments,
     units: ref.units,
     agreements: ref.agreements,
+    contracts: ref.contracts,
     expenseCategories: ref.expenseCategories,
     unitIds,
     lang,

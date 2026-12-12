@@ -13,6 +13,7 @@ import { Combobox, type ComboItem } from '../../components/ui/Combobox';
 import { TransferForm } from '../payments/TransferForm';
 import { printOwnerStatement, type StatementMovement } from '../../lib/print/statements';
 import { buildOwnerStatement } from '../../lib/ownerStatement';
+import { buildOwnerDirectory, ownerMatches, type OwnerRecord } from '../../lib/owners';
 import { occupancyRows, reservationPaymentStatus } from '../../lib/stays';
 import type { Payment, Reservation, Unit } from '../../types/models';
 
@@ -27,23 +28,12 @@ import type { Payment, Reservation, Unit } from '../../types/models';
    · deposits and their settlements never touch the owner P&L
    ============================================================ */
 
-interface OwnerRec {
-  key: string;
-  name: string;
-  phone: string;
-}
-
-function ownerKeyOf(name: string, phone?: string | null): string {
-  return `${name}::${phone || ''}`;
-}
-
 export function OwnerStatementPage() {
-  const { units, agreements, expenseCategories, reservations, clients } = useDataStore();
+  const { units, agreements, expenseCategories, reservations, clients, contracts } = useDataStore();
   const lang = useLangStore((s) => s.lang);
 
   const [ownerKey, setOwnerKey] = useState('');
-  const [ownerQuery, setOwnerQuery] = useState('');
-  const [unitQuery, setUnitQuery] = useState('');
+    const [unitQuery, setUnitQuery] = useState('');
   const [addressQuery, setAddressQuery] = useState('');
   const [selectedUnits, setSelectedUnits] = useState<string[] | 'all'>('all');
   const [from, setFrom] = useState('');
@@ -52,41 +42,21 @@ export function OwnerStatementPage() {
   const [loading, setLoading] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
 
-  /** every distinct owner (name + phone) from agreements and units */
-  const owners = useMemo(() => {
-    const map = new Map<string, OwnerRec>();
-    agreements.forEach((a) => {
-      if (!a.ownerName) return;
-      const key = ownerKeyOf(a.ownerName, a.ownerPhone);
-      if (!map.has(key)) map.set(key, { key, name: a.ownerName, phone: a.ownerPhone || '' });
-    });
-    units.forEach((u) => {
-      const name = u.ownerName || u.owner;
-      if (!name) return;
-      const key = ownerKeyOf(name, u.ownerPhone);
-      if (!map.has(key)) map.set(key, { key, name, phone: u.ownerPhone || '' });
-    });
-    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }, [agreements, units]);
+  /** owners derived from agreements + units; spelling/phone variants merge into one */
+  const owners = useMemo(() => buildOwnerDirectory(agreements, units), [agreements, units]);
 
   useEffect(() => {
     if (!ownerKey && owners.length) setOwnerKey(owners[0].key);
   }, [owners, ownerKey]);
 
-  const owner = owners.find((o) => o.key === ownerKey) || null;
+  const owner: OwnerRecord | null = owners.find((o) => o.key === ownerKey) || null;
   const ownerName = owner?.name || '';
 
-  /** units of this owner — a shared name is split by phone when known */
-  const ownerUnits = useMemo(
-    () =>
-      units.filter((u) => {
-        const name = u.ownerName || u.owner;
-        if (name !== ownerName) return false;
-        if (owner?.phone && u.ownerPhone) return u.ownerPhone === owner.phone;
-        return true;
-      }),
-    [units, ownerName, owner],
-  );
+  /** ALL units of this owner — from the agreements and from the unit records */
+  const ownerUnits = useMemo(() => {
+    const ids = new Set(owner?.unitIds || []);
+    return units.filter((u) => ids.has(u.id));
+  }, [units, owner]);
 
   /** unit / address search narrows the selectable chips */
   const visibleUnits = useMemo(() => {
@@ -105,7 +75,13 @@ export function OwnerStatementPage() {
     if (!ownerName) return;
     setLoading(true);
     try {
-      const all = await fetchOwnerPayments(ownerName, ownerUnits.map((u) => u.id));
+      const unitIdList = ownerUnits.map((u) => u.id);
+      const names = owner?.names.length ? owner.names : [ownerName];
+      const merged = new Map<string, Payment>();
+      for (const n of names) {
+        (await fetchOwnerPayments(n, unitIdList)).forEach((p) => merged.set(p.id, p));
+      }
+      const all = [...merged.values()];
       setPayments(all.filter((p) => (!from || p.date >= from) && (!to || p.date <= to)).sort((a, b) => a.date.localeCompare(b.date)));
     } catch (e) {
       toast('Load failed: ' + (e as Error).message, 'error');
@@ -132,6 +108,7 @@ export function OwnerStatementPage() {
         payments,
         units,
         agreements,
+        contracts,
         expenseCategories,
         unitIds,
         from,
@@ -139,11 +116,11 @@ export function OwnerStatementPage() {
         lang,
         t,
       }),
-    [payments, units, agreements, expenseCategories, unitIds, from, to, lang, t],
+    [payments, units, agreements, contracts, expenseCategories, unitIds, from, to, lang, t],
   );
 
   /** stays of the selected units with their payment status (Paid / Partial / Unpaid) */
-  const stays = useMemo(() => occupancyRows(units, reservations, [], clients, payments, unitIds), [units, reservations, clients, payments, unitIds]);
+  const stays = useMemo(() => occupancyRows(units, reservations, contracts, clients, payments, unitIds), [units, reservations, contracts, clients, payments, unitIds]);
   const stayTotals = useMemo(
     () => ({
       paid: stays.filter((s) => s.paymentStatus === 'paid').length,
@@ -153,18 +130,12 @@ export function OwnerStatementPage() {
     [stays],
   );
 
-  const ownerItems: ComboItem[] = owners
-    .filter((o) => {
-      const q = ownerQuery.trim().toLowerCase();
-      if (!q) return true;
-      return o.name.toLowerCase().includes(q) || o.phone.toLowerCase().includes(q);
-    })
-    .map((o) => ({
-      key: o.key,
-      title: o.name,
-      subtitle: o.phone || '',
-      trailing: `${units.filter((x) => (x.ownerName || x.owner) === o.name).length} ${t('units')}`,
-    }));
+  const ownerItems: ComboItem[] = owners.map((o) => ({
+    key: o.key,
+    title: o.name,
+    subtitle: [o.phones[0], o.unitIds.map((id) => units.find((x) => x.id === id)).filter(Boolean).map((u) => unitCode(u!)).join(' · ')].filter(Boolean).join('  ·  '),
+    trailing: `${o.unitIds.length} ${t('units')}`,
+  }));
 
   const address = useMemo(() => {
     const scoped = selectedUnits === 'all' ? ownerUnits : ownerUnits.filter((u) => selectedUnits.includes(u.id));
@@ -223,7 +194,11 @@ export function OwnerStatementPage() {
             <Combobox
               value={ownerName}
               items={ownerItems}
-              filter={(it, q) => (it.title + ' ' + (it.subtitle || '')).toLowerCase().includes(q)}
+              placeholder={`${t('ownerCol')} / ${t('phone')} / ${t('unitCode')} / ${t('address')}`}
+              filter={(it, q) => {
+                const o = owners.find((x) => x.key === it.key);
+                return !!o && ownerMatches(o, q);
+              }}
               onPick={(key) => setOwnerKey(key)}
             />
           </div>
@@ -298,7 +273,7 @@ export function OwnerStatementPage() {
           <div className="text-right">
             <div className="text-[9.5px] font-bold text-ink3 uppercase tracking-wider">{t('ownerCol')}</div>
             <div className="font-extrabold text-accent text-[17px] leading-tight">{ownerName}</div>
-            {owner?.phone && <div className="mono text-[11px] text-ink2" dir="ltr">{owner.phone}</div>}
+            {owner?.phones[0] && <div className="mono text-[11px] text-ink2" dir="ltr">{owner.phones[0]}</div>}
           </div>
         </div>
         <div className="text-center text-[11.5px] text-ink3 mt-1.5">

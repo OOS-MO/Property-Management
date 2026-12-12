@@ -7,6 +7,9 @@ import { getUnit, allUnits } from '../lib/selectors';
 import { getSettings } from '../store/settings';
 import type { AuthUser } from '../store/auth';
 import { invalidatePaymentsCache } from '../store/paymentsCache';
+import { useDataStore } from '../store/data';
+import { buildOwnerDirectory } from '../lib/owners';
+import { buildOwnerStatement } from '../lib/ownerStatement';
 
 export const INCOME_CATS = ['Rent', 'Commission', 'Deposit', 'Key Holder Fee', 'Cleaning Fee', 'Other'];
 export const TRANSFER_CATS = ['Rent', 'Payout to Owner', 'Commission', 'Expense', 'Deposit', 'Refund'];
@@ -92,17 +95,30 @@ export async function createPayment(draft: PaymentDraft, user: AuthUser | null):
     // liability — the "no payout before collection" rule does not apply
     if (draft.category !== DEPOSIT_TRANSFER_CAT) {
       // RULE: no payout before collection
-      const ownerUnitIds = allUnits()
-        .filter((x) => (x.ownerName || x.owner) === ownerName)
-        .map((x) => x.id);
-      const ownerPayments = await fetchOwnerPayments(ownerName, ownerUnitIds);
-      const collected = ownerPayments
-        .filter((p) => p.type === 'income')
-        .reduce((a, p) => a + Number(p.amount || 0), 0);
-      const already = ownerPayments
-        .filter((p) => p.type === 'owner_share' && (p.category || '') !== DEPOSIT_TRANSFER_CAT)
-        .reduce((a, p) => a + Number(p.amount || 0), 0);
-      if (already + Number(draft.amount) > collected) {
+      const store = useDataStore.getState();
+      const dir = buildOwnerDirectory(store.agreements, store.units);
+      const rec = dir.find((o) => o.names.includes(ownerName) || (unit && o.unitIds.includes(unit.id)));
+      const ownerUnitIds = rec
+        ? rec.unitIds
+        : allUnits().filter((x) => (x.ownerName || x.owner) === ownerName).map((x) => x.id);
+      const pm = new Map<string, Payment>();
+      for (const n of rec?.names.length ? rec.names : [ownerName]) {
+        (await fetchOwnerPayments(n, ownerUnitIds)).forEach((p) => pm.set(p.id, p));
+      }
+      const ownerPayments = [...pm.values()];
+      // payable = collected rent net of commission, owner-borne expenses, key-holder
+      // fees and earlier payouts — deposits and office-only income never count
+      const { totals } = buildOwnerStatement({
+        payments: ownerPayments,
+        units: store.units,
+        agreements: store.agreements,
+        contracts: store.contracts,
+        expenseCategories: [],
+        unitIds: ownerUnitIds,
+        lang: 'en',
+        t: (k) => k,
+      });
+      if (Number(draft.amount) > totals.netBalance + 0.005) {
         throw new PaymentValidationError('payoutBlocked');
       }
     }
