@@ -3,7 +3,7 @@ import { CalendarRange, Download, Printer } from 'lucide-react';
 import { useDataStore } from '../../store/data';
 import { useLangStore, t } from '../../lib/i18n';
 import { toast } from '../../store/toast';
-import { fmtDate, fmtMoney } from '../../lib/format';
+import { fmtDate, fmtWhole as fmtMoney } from '../../lib/format';
 import { unitCode } from '../../lib/codes';
 import { occupancyRows, type OccupancyRow } from '../../lib/stays';
 import { printReservations } from '../../lib/print/reports';

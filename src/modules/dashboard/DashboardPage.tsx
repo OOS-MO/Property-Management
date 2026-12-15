@@ -4,15 +4,18 @@ import { useDataStore } from '../../store/data';
 import { usePaymentsCache } from '../../store/paymentsCache';
 import { useSettingsStore } from '../../store/settings';
 import { useLangStore, t } from '../../lib/i18n';
-import { fmtMoney, todayISO } from '../../lib/format';
+import { fmtWhole as fmtMoney, signClass, todayISO } from '../../lib/format';
+import { monthKey } from '../../lib/format';
 import { unitCode } from '../../lib/codes';
 import {
   agingBuckets,
+  officeReceivable,
   buildAging,
   cashTrend,
   collectionsByUnit,
   expensesByCategory,
   figures,
+  officeFigures,
   presetRange,
   unitPerformance,
   type RangePreset,
@@ -37,7 +40,7 @@ const PRESETS: { key: RangePreset; labelKey: string }[] = [
 ];
 
 export function DashboardPage() {
-  const { units, contracts, reservations, expenseCategories } = useDataStore();
+  const { units, contracts, reservations, expenseCategories, agreements } = useDataStore();
   const settings = useSettingsStore((s) => s.settings);
   const lang = useLangStore((s) => s.lang);
   const ensure = usePaymentsCache((s) => s.ensure);
@@ -78,8 +81,12 @@ export function DashboardPage() {
     [contracts, reservations, payments, units, period],
   );
 
-  const trend = useMemo(() => cashTrend(contracts, reservations, payments, to, 6), [contracts, reservations, payments, to]);
-  const byUnit = useMemo(() => collectionsByUnit(payments, units, period), [payments, units, period]);
+  // same definition as Reports → Office Net Profit (commissions + office fees − office expenses)
+  const OF = useMemo(() => officeFigures(contracts, payments, units, period, agreements), [contracts, payments, units, period, agreements]);
+
+  const officeNet = OF.officeNetProfit;
+  const trend = useMemo(() => cashTrend(contracts, reservations, payments, to, 6, units), [contracts, reservations, payments, to, units]);
+  const byUnit = useMemo(() => collectionsByUnit(payments, units, period, 8, contracts), [payments, units, period, contracts]);
   const cats = useMemo(
     () => expensesByCategory(payments, period, (p) => expenseCategoryName(p, expenseCategories, lang)),
     [payments, period, expenseCategories, lang],
@@ -87,6 +94,43 @@ export function DashboardPage() {
   const perf = useMemo(() => unitPerformance(contracts, reservations, payments, units, period), [contracts, reservations, payments, units, period]);
   const aging = useMemo(() => buildAging(contracts, reservations, payments, units, [], to), [contracts, reservations, payments, units, to]);
   const buckets = useMemo(() => agingBuckets(aging), [aging]);
+  const officeDue = useMemo(() => officeReceivable(aging, units, contracts, agreements), [aging, units, contracts, agreements]);
+
+  // monthly reservations (by check-in month) + occupancy rate over the same 6 months
+  const resTrend = useMemo(() => {
+    const out: { key: string; label: string; count: number; nights: number; occupancy: number }[] = [];
+    const activeUnits = Math.max(1, units.length);
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(to + 'T00:00:00');
+      d.setDate(1);
+      d.setMonth(d.getMonth() - i);
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      const key = `${y}-${String(m + 1).padStart(2, '0')}`;
+      const dim = new Date(y, m + 1, 0).getDate();
+      const mStart = new Date(y, m, 1).getTime();
+      const mEnd = new Date(y, m + 1, 1).getTime();
+      let count = 0;
+      let nights = 0;
+      reservations.forEach((r) => {
+        if (r.status === 'cancelled') return;
+        if (monthKey(r.checkIn) === key) count += 1;
+        const a = new Date(r.checkIn + 'T00:00:00').getTime();
+        const b = new Date(r.checkOut + 'T00:00:00').getTime();
+        if (isNaN(a) || isNaN(b)) return;
+        const ov = Math.min(b, mEnd) - Math.max(a, mStart);
+        if (ov > 0) nights += Math.round(ov / 86400000);
+      });
+      out.push({
+        key,
+        label: new Date(key + '-01T00:00:00').toLocaleDateString('en-GB', { month: 'short', year: '2-digit' }),
+        count,
+        nights,
+        occupancy: Math.min(100, (nights * 100) / (activeUnits * dim)),
+      });
+    }
+    return out;
+  }, [reservations, units, to]);
 
   const maxUnit = Math.max(1, ...byUnit.map((x) => x[1]));
   const maxCat = Math.max(1, ...cats.map((x) => x.amount));
@@ -153,26 +197,26 @@ export function DashboardPage() {
 
       {/* Row 1 — primary KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-        <StatCard tone="green" label={t('collectedRent')} value={fmtMoney(F.collectedRent)} sub={`${settings.currency || 'EGP'} · ${t('rent')}`} icon={<Banknote size={14} />} />
+        <StatCard tone="green" label={t('officeRevenueL')} value={fmtMoney(OF.officeRevenue)} valueClass={signClass(OF.officeRevenue)} sub={t('officeAccountL')} icon={<Banknote size={14} />} />
         <StatCard
-          tone={F.netProfit >= 0 ? 'teal' : 'red'}
+          tone={officeNet >= 0 ? 'teal' : 'red'}
           label={t('netProfitKpi')}
-          value={fmtMoney(F.netProfit)}
-          valueClass={F.netProfit >= 0 ? 'text-green' : 'text-red'}
+          value={fmtMoney(officeNet)}
+          valueClass={officeNet >= 0 ? 'text-green' : 'text-red'}
           sub={t('netProfitCalc')}
           icon={<TrendingUp size={14} />}
         />
-        <StatCard tone="blue" label={t('cashBalance')} value={fmtMoney(F.cashBalance)} sub={t('cashBalanceNote')} icon={<Landmark size={14} />} />
-        <StatCard tone="red" label={t('outstandingDue')} value={fmtMoney(F.outstanding)} sub={t('pendingRentT')} icon={<AlertCircle size={14} />} />
+        <StatCard tone="red" label={t('officeExpensesL')} value={fmtMoney(-OF.officeExpenses)} valueClass={signClass(-OF.officeExpenses)} sub={t('excludedPayersNote')} icon={<Landmark size={14} />} />
+        <StatCard tone="orange" label={t('officeReceivableL')} value={fmtMoney(officeDue)} valueClass={signClass(officeDue)} sub={t('officeReceivableNote')} icon={<AlertCircle size={14} />} />
       </div>
 
       {/* Row 2 — secondary KPIs */}
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
-        <MiniKpi label={t('revenueAccrued')} value={fmtMoney(F.accrued)} tone="indigo" />
-        <MiniKpi label={t('expensesKpi')} value={fmtMoney(F.expenses)} tone="red" />
-        <MiniKpi label={t('netProfitKpi')} value={fmtMoney(F.netProfit)} tone={F.netProfit >= 0 ? 'green' : 'red'} />
-        <MiniKpi label={t('collectedCash')} value={fmtMoney(F.collectedCash)} tone="green" />
-        <MiniKpi label={t('outstandingDue')} value={fmtMoney(F.outstanding)} tone="orange" />
+        <MiniKpi label={t('commissionOnRentL')} value={fmtMoney(OF.commissionOnRent + OF.commissionReceipts)} num={OF.commissionOnRent + OF.commissionReceipts} tone="indigo" />
+        <MiniKpi label={t('feeIncomeL')} value={fmtMoney(OF.feeIncome)} num={OF.feeIncome} tone="green" />
+        <MiniKpi label={t('memo') + ': ' + t('passThroughRentL')} value={fmtMoney(OF.passThroughRent)} num={OF.passThroughRent} tone="blue" />
+        <MiniKpi label={t('memo') + ': ' + t('depositsHeld')} value={fmtMoney(OF.depositsHeld)} num={OF.depositsHeld} tone="orange" />
+        <MiniKpi label={t('memo') + ': ' + t('cashBalance')} value={fmtMoney(F.cashBalance)} num={F.cashBalance} tone="indigo" />
         <MiniKpi label={t('activeContracts')} value={String(F.activeContracts)} tone="blue" />
       </div>
 
@@ -190,6 +234,13 @@ export function DashboardPage() {
           )}
         </div>
 
+        <div className="bg-surface border border-line rounded-lg shadow-card p-4">
+          <div className="font-bold text-[13.5px] mb-2">{lang === 'ar' ? 'الحجوزات الشهرية / نسبة الإشغال' : 'Monthly Reservations / Occupancy rate'}</div>
+          <ReservationsChart data={resTrend} lang={lang} />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <div className="bg-surface border border-line rounded-lg shadow-card p-4">
           <div className="font-bold text-[13.5px] mb-3">{t('collectionsByUnit')}</div>
           {byUnit.length === 0 ? (
@@ -230,12 +281,12 @@ export function DashboardPage() {
                     <Td>
                       <span className="mono text-[12.5px] font-bold text-accent">{r.code}</span>
                     </Td>
-                    <Td right mono>{fmtMoney(r.accrued)}</Td>
-                    <Td right mono className="!text-green">{fmtMoney(r.collected)}</Td>
-                    <Td right mono className="!text-red">{fmtMoney(r.expenses)}</Td>
+                    <Td right mono className={`!${signClass(r.accrued) || 'text-ink'}`}>{fmtMoney(r.accrued)}</Td>
+                    <Td right mono className={`!${signClass(r.collected) || 'text-ink'}`}>{fmtMoney(r.collected)}</Td>
+                    <Td right mono className={`!${signClass(-r.expenses) || 'text-ink'}`}>{fmtMoney(-r.expenses)}</Td>
                     <Td right mono className={r.profit >= 0 ? '!text-green' : '!text-red'}>{fmtMoney(r.profit)}</Td>
                     <Td right mono>{r.margin.toFixed(1)}%</Td>
-                    <Td right mono className={r.outstanding > 0 ? '!text-red' : '!text-green'}>{fmtMoney(r.outstanding)}</Td>
+                    <Td right mono className={`!${signClass(-r.outstanding) || 'text-green'}`}>{fmtMoney(-r.outstanding)}</Td>
                     <Td center>{r.contracts}</Td>
                   </tr>
                 ))}
@@ -252,7 +303,7 @@ export function DashboardPage() {
             ) : (
               <div className="flex flex-col gap-2.5">
                 {cats.slice(0, 6).map((c) => (
-                  <HBar key={c.name} label={c.name} value={c.amount} max={maxCat} color="var(--red)" money />
+                  <HBar key={c.name} label={c.name} value={c.amount} max={maxCat} color="var(--red)" money negative />
                 ))}
               </div>
             )}
@@ -297,7 +348,7 @@ export function DashboardPage() {
   );
 }
 
-function MiniKpi({ label, value, tone }: { label: string; value: string; tone: string }) {
+function MiniKpi({ label, value, tone, num }: { label: string; value: string; tone: string; num?: number }) {
   const colors: Record<string, string> = {
     green: 'bg-green',
     red: 'bg-red',
@@ -312,7 +363,7 @@ function MiniKpi({ label, value, tone }: { label: string; value: string; tone: s
       <div className={`absolute top-0 bottom-0 ${typeof document !== 'undefined' && document.documentElement.dir === 'rtl' ? 'right-0' : 'left-0'} w-1 ${colors[tone] || 'bg-ink3'}`} />
       <div className="ps-2.5">
         <div className="text-[11px] font-semibold text-ink2 truncate">{label}</div>
-        <div className="num mt-0.5 text-[17px] font-extrabold text-ink truncate">{value}</div>
+        <div className={`num mt-0.5 text-[17px] font-extrabold truncate ${num === undefined ? 'text-ink' : signClass(num) || 'text-ink'}`}>{value}</div>
       </div>
     </div>
   );
@@ -354,50 +405,172 @@ function TrendChart({ data }: { data: { label: string; accrued: number; collecte
     { key: 'expenses', color: '#E5484D' },
   ] as const;
 
-  let grid = '';
-  for (let g = 0; g <= 4; g++) {
-    const y = padT + ih - (ih * g) / 4;
-    const val = (maxV * g) / 4;
-    grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#EDF0F6" stroke-width="1"/>`;
-    grid += `<text x="${padL - 6}" y="${y + 3}" font-size="9" fill="#94A1B6" text-anchor="end">${val >= 1000 ? (val / 1000).toFixed(val >= 10000 ? 0 : 1) + 'k' : val.toFixed(0)}</text>`;
-  }
-
-  let bars = '';
-  data.forEach((d, mi) => {
-    series.forEach((s, si) => {
-      const v = d[s.key];
-      if (v <= 0) return;
-      const h = Math.max(2, Math.round((v / maxV) * ih));
-      const x = padL + mi * groupW + 5 + si * (barW + 2);
-      const y = padT + ih - h;
-      bars += `<rect x="${x.toFixed(1)}" y="${y}" width="${barW.toFixed(1)}" height="${h}" rx="2.5" fill="${s.color}"><title>${d.label} · ${s.key}: ${v.toFixed(2)}</title></rect>`;
-    });
-  });
-
-  let labels = '';
-  data.forEach((d, mi) => {
-    const cx = padL + mi * groupW + groupW / 2;
-    labels += `<text x="${cx.toFixed(1)}" y="${H - 8}" font-size="9.5" fill="#5B6B84" text-anchor="middle">${d.label}</text>`;
-  });
+  const [hover, setHover] = useState<number | null>(null);
+  const names: Record<string, string> = { accrued: t('invoiced'), collected: t('collected'), expenses: t('expensesChart') };
+  const gridLines = [0, 1, 2, 3, 4].map((g) => ({ y: padT + ih - (ih * g) / 4, val: (maxV * g) / 4 }));
+  const net = hover === null ? 0 : data[hover].collected - data[hover].expenses;
 
   return (
-    <div dir="ltr" className="w-full">
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img" aria-label="Cash trend">
-        <g dangerouslySetInnerHTML={{ __html: grid + bars + labels }} />
+    <div dir="ltr" className="w-full relative" onMouseLeave={() => setHover(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img" aria-label="Income vs Expenses">
+        {gridLines.map((g, i) => (
+          <g key={i}>
+            <line x1={padL} y1={g.y} x2={W - padR} y2={g.y} stroke="#EDF0F6" strokeWidth="1" />
+            <text x={padL - 6} y={g.y + 3} fontSize="9" fill="#94A1B6" textAnchor="end">
+              {g.val >= 1000 ? (g.val / 1000).toFixed(g.val >= 10000 ? 0 : 1) + 'k' : g.val.toFixed(0)}
+            </text>
+          </g>
+        ))}
+        {data.map((d, mi) => (
+          <g key={d.label}>
+            {hover === mi && <rect x={padL + mi * groupW + 1} y={padT} width={groupW - 2} height={ih} fill="#7C86E8" opacity="0.08" rx="4" />}
+            {series.map((s, si) => {
+              const v = d[s.key];
+              if (v <= 0) return null;
+              const h = Math.max(2, Math.round((v / maxV) * ih));
+              return (
+                <rect
+                  key={s.key}
+                  x={padL + mi * groupW + 5 + si * (barW + 2)}
+                  y={padT + ih - h}
+                  width={barW}
+                  height={h}
+                  rx="2.5"
+                  fill={s.color}
+                  opacity={hover === null || hover === mi ? 1 : 0.55}
+                />
+              );
+            })}
+            <text x={padL + mi * groupW + groupW / 2} y={H - 8} fontSize="9.5" fill="#5B6B84" textAnchor="middle">{d.label}</text>
+            {/* full-height hover target: hovering anywhere over the month shows its details */}
+            <rect
+              x={padL + mi * groupW}
+              y={padT}
+              width={groupW}
+              height={ih + padB}
+              fill="transparent"
+              style={{ cursor: 'pointer' }}
+              onMouseEnter={() => setHover(mi)}
+              onMouseMove={() => setHover(mi)}
+              onTouchStart={() => setHover(mi)}
+            />
+          </g>
+        ))}
       </svg>
+      {hover !== null && (
+        <div
+          className="absolute z-10 pointer-events-none bg-surface border border-line rounded-lg shadow-card px-3 py-2 text-[11.5px] min-w-[150px]"
+          style={{ top: 8, left: `${Math.min(78, Math.max(0, ((padL + hover * groupW + groupW / 2) / W) * 100 + 2))}%` }}
+        >
+          <div className="font-bold text-ink mb-1">{data[hover].label}</div>
+          {series.map((s) => (
+            <div key={s.key} className="flex items-center justify-between gap-4">
+              <span className="inline-flex items-center gap-1.5 text-ink2">
+                <span className="w-2 h-2 rounded-sm inline-block" style={{ background: s.color }} />
+                {names[s.key]}
+              </span>
+              <span className={`num font-bold ${s.key === 'expenses' ? signClass(-data[hover!][s.key]) : signClass(data[hover!][s.key])}`}>
+                {fmtMoney(s.key === 'expenses' ? -data[hover!][s.key] : data[hover!][s.key])}
+              </span>
+            </div>
+          ))}
+          <div className="flex items-center justify-between gap-4 border-t border-line mt-1 pt-1">
+            <span className="text-ink2">{t('netProfitKpi')}</span>
+            <span className={`num font-bold ${signClass(net)}`}>{fmtMoney(net)}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-function HBar({ label, value, max, color, money }: { label: string; value: number; max: number; color: string; money?: boolean }) {
+function ReservationsChart({ data, lang }: { data: { key: string; label: string; count: number; nights: number; occupancy: number }[]; lang: string }) {
+  const W = 360;
+  const H = 230;
+  const padT = 14;
+  const padB = 28;
+  const padL = 28;
+  const padR = 30;
+  const iw = W - padL - padR;
+  const ih = H - padT - padB;
+  const maxC = Math.max(1, ...data.map((d) => d.count));
+  const groupW = iw / Math.max(1, data.length);
+  const barW = Math.max(10, Math.min(26, groupW - 14));
+  const [hover, setHover] = useState<number | null>(null);
+  const ar = lang === 'ar';
+  const points = data.map((d, i) => `${(padL + i * groupW + groupW / 2).toFixed(1)},${(padT + ih - (d.occupancy / 100) * ih).toFixed(1)}`).join(' ');
+
+  return (
+    <div dir="ltr" className="w-full relative" onMouseLeave={() => setHover(null)}>
+      <div className="flex items-center gap-3 text-[11px] text-ink2 mb-1">
+        <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-sm inline-block" style={{ background: '#7C86E8' }} />{ar ? 'الحجوزات' : 'Reservations'}</span>
+        <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full inline-block" style={{ background: '#F59E0B' }} />{ar ? 'الإشغال %' : 'Occupancy %'}</span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img" aria-label="Monthly reservations">
+        {[0, 1, 2, 3, 4].map((g) => {
+          const y = padT + ih - (ih * g) / 4;
+          return (
+            <g key={g}>
+              <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#EDF0F6" strokeWidth="1" />
+              <text x={padL - 5} y={y + 3} fontSize="9" fill="#94A1B6" textAnchor="end">{Math.round((maxC * g) / 4)}</text>
+              <text x={W - padR + 5} y={y + 3} fontSize="9" fill="#F59E0B" textAnchor="start">{g * 25}%</text>
+            </g>
+          );
+        })}
+        {data.map((d, i) => {
+          const h = d.count > 0 ? Math.max(2, Math.round((d.count / maxC) * ih)) : 0;
+          return (
+            <g key={d.key}>
+              {hover === i && <rect x={padL + i * groupW + 1} y={padT} width={groupW - 2} height={ih} fill="#7C86E8" opacity="0.08" rx="4" />}
+              <rect x={padL + i * groupW + (groupW - barW) / 2} y={padT + ih - h} width={barW} height={h} rx="2.5" fill="#7C86E8" opacity={hover === null || hover === i ? 1 : 0.55} />
+              <text x={padL + i * groupW + groupW / 2} y={H - 8} fontSize="9" fill="#5B6B84" textAnchor="middle">{d.label}</text>
+            </g>
+          );
+        })}
+        <polyline points={points} fill="none" stroke="#F59E0B" strokeWidth="2" />
+        {data.map((d, i) => (
+          <circle key={d.key} cx={padL + i * groupW + groupW / 2} cy={padT + ih - (d.occupancy / 100) * ih} r={hover === i ? 4.5 : 3} fill="#F59E0B" />
+        ))}
+        {data.map((d, i) => (
+          <rect
+            key={'h' + d.key}
+            x={padL + i * groupW}
+            y={padT}
+            width={groupW}
+            height={ih + padB}
+            fill="transparent"
+            style={{ cursor: 'pointer' }}
+            onMouseEnter={() => setHover(i)}
+            onMouseMove={() => setHover(i)}
+            onTouchStart={() => setHover(i)}
+          />
+        ))}
+      </svg>
+      {hover !== null && (
+        <div
+          className="absolute z-10 pointer-events-none bg-surface border border-line rounded-lg shadow-card px-3 py-2 text-[11.5px] min-w-[140px]"
+          style={{ top: 28, left: `${Math.min(55, Math.max(0, ((padL + hover * groupW + groupW / 2) / W) * 100 + 2))}%` }}
+        >
+          <div className="font-bold text-ink mb-1">{data[hover].label}</div>
+          <div className="flex justify-between gap-4"><span className="text-ink2">{ar ? 'الحجوزات' : 'Reservations'}</span><span className="num font-bold">{data[hover].count}</span></div>
+          <div className="flex justify-between gap-4"><span className="text-ink2">{ar ? 'الليالي' : 'Nights'}</span><span className="num font-bold">{data[hover].nights}</span></div>
+          <div className="flex justify-between gap-4"><span className="text-ink2">{ar ? 'الإشغال' : 'Occupancy'}</span><span className="num font-bold">{data[hover].occupancy.toFixed(0)}%</span></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HBar({ label, value, max, color, money, negative }: { label: string; value: number; max: number; color: string; money?: boolean; negative?: boolean }) {
   const pct = Math.max(3, (value * 100) / max);
+  const shown = negative ? -value : value;
   return (
     <div>
       <div className="flex items-center justify-between gap-2 mb-1">
         <span className="mono text-[12px] font-bold text-ink truncate" dir="ltr">
           {label}
         </span>
-        <span className="num text-[11.5px] font-semibold text-ink2 shrink-0">{money ? fmtMoney(value) : value}</span>
+        <span className={`num text-[11.5px] font-semibold shrink-0 ${money ? signClass(shown) || 'text-ink2' : 'text-ink2'}`} title={money ? fmtMoney(shown) : undefined}>{money ? fmtMoney(shown) : value}</span>
       </div>
       <div className="h-2 bg-surface2 border border-line rounded-full overflow-hidden">
         <div className="h-full rounded-full" style={{ width: `${pct}%`, background: color }} />

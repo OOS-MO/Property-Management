@@ -77,6 +77,7 @@ export async function printPaymentReceipt(paymentOrId: Payment | string): Promis
       <div class="amount-lbl">${esc(tb('amount')).toUpperCase()}</div>
       <div class="amount-val">${esc(currency)} ${fmtMoney(p.amount)}</div>
       <div class="amount-words">${esc(amountWords)}</div>
+      ${Number(p.withholdingAmount || 0) > 0 ? `<div class="amount-words" style="margin-top:8px">Withholding tax / ضريبة الخصم (${Number(p.withholdingRate || 0)}%): − ${esc(currency)} ${fmtMoney(Number(p.withholdingAmount))} &nbsp;·&nbsp; <b>Net received / الصافي المستلم: ${esc(currency)} ${fmtMoney(Number(p.amount) - Number(p.withholdingAmount))}</b></div>` : ''}
     </div>
 
     <table class="detail-table">

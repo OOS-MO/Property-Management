@@ -43,6 +43,26 @@ export function setLocalDocument(
   writeLocalCollection(collection, documents);
 }
 
+/** bulk upsert by id (used by restore) — one read + one write per collection */
+export function upsertLocalDocuments(collection: string, incoming: Record<string, unknown>[]): number {
+  const documents = readLocalCollection(collection);
+  const index = new Map(documents.map((d, i) => [d.id, i]));
+  let n = 0;
+  for (const raw of incoming) {
+    const id = String(raw.id || '') || createId();
+    const doc = { ...raw, id };
+    const at = index.get(id);
+    if (at !== undefined) documents[at] = doc;
+    else {
+      index.set(id, documents.length);
+      documents.push(doc);
+    }
+    n++;
+  }
+  writeLocalCollection(collection, documents);
+  return n;
+}
+
 export function getLocalDocument(collection: string, id: string): LocalDocument | undefined {
   return readLocalCollection(collection).find((document) => document.id === id);
 }

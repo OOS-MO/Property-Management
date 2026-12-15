@@ -41,14 +41,14 @@ export function Modal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-[rgba(16,24,40,.45)] flex items-start sm:items-center justify-center p-3 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[rgba(16,24,40,.45)] flex items-center justify-center p-3 sm:p-6"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div ref={topRef} className={`w-full ${SIZES[size]} bg-surface rounded-lg shadow-pop border border-line animate-[modalIn_.18s_ease-out]`}>
+      <div ref={topRef} className={`w-full ${SIZES[size]} max-h-[calc(100dvh-1.5rem)] sm:max-h-[90vh] flex flex-col overflow-hidden bg-surface rounded-lg shadow-pop border border-line animate-[modalIn_.18s_ease-out]`}>
         {title && (
-          <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-line">
+          <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-line shrink-0 bg-surface">
             <div className="font-bold text-[15px] text-ink">{title}</div>
             <button
               onClick={onClose}
@@ -59,8 +59,8 @@ export function Modal({
             </button>
           </div>
         )}
-        <div className="px-5 py-4">{children}</div>
-        {footer && <div className="px-5 py-4 border-t border-line flex flex-wrap items-center justify-end gap-2">{footer}</div>}
+        <div className="px-5 py-4 overflow-y-auto flex-1 min-h-0">{children}</div>
+        {footer && <div className="px-5 py-4 border-t border-line flex flex-wrap items-center justify-end gap-2 shrink-0 bg-surface">{footer}</div>}
       </div>
     </div>,
     document.body,

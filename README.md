@@ -39,7 +39,7 @@ To use Firebase instead, copy `.env.example` to `.env` and fill in **all six** `
 npm install -g firebase-tools
 firebase login
 # Configure all VITE_FB_* values in .env before building for cloud use.
-# first-time bootstrap of rules (allows the very first admin/admin123 login):
+# first-time bootstrap of rules (allows the very first admin login using VITE_BOOTSTRAP_PASSWORD):
 firebase deploy --only firestore:rules,firestore:indexes
 npm run build
 firebase deploy --only hosting

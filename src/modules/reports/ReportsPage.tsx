@@ -3,12 +3,14 @@ import { BarChart3, CalendarDays, DollarSign, Receipt, Users, Hourglass, Printer
 import { useDataStore } from '../../store/data';
 import { usePaymentsCache } from '../../store/paymentsCache';
 import { useLangStore, t } from '../../lib/i18n';
-import { fmtDate, fmtMoney, todayISO } from '../../lib/format';
-import { unitCode, unitCommissionPct } from '../../lib/codes';
+import { fmtDate, fmtWhole as fmtMoney, signClass, todayISO } from '../../lib/format';
+import { unitCode } from '../../lib/codes';
+import { buildOwnerDirectory } from '../../lib/owners';
 import { catLabel, expenseCategoryName } from '../../services/payments';
-import { commissionForPayment } from '../../lib/schedule';
+import { commissionForPayment, commissionPctFor } from '../../lib/schedule';
 import {
   agingBuckets,
+  officeReceivable,
   buildAging,
   clientReport,
   expensesByCategory,
@@ -22,10 +24,15 @@ import {
   presetRange,
   type RangePreset,
 } from '../../lib/analytics';
-import { printAging, printBalanceSheet, printClients, printExpenses, printIncome, printPL } from '../../lib/print/reports';
+import { buildReceivables, summarizeAR, type ARRow } from '../../lib/receivables';
+import { printAging, printBalanceSheet, printClients, printExpenses, printIncome, printPL, printTableReport } from '../../lib/print/reports';
 import { AgingTable } from '../aging/AgingTable';
 import { DepositReport } from './DepositReport';
 import { ReservationsReport } from './ReservationsReport';
+import { ARTable } from './ARTable';
+import { WithholdingReport } from './WithholdingReport';
+import { OwnersReport } from './OwnersReport';
+import { AuditLog } from '../settings/AuditTab';
 import { Badge, EmptyState, StatCard, Tabs } from '../../components/ui/feedback';
 import { Button } from '../../components/ui/primitives';
 import { Table, Td, Th } from '../../components/ui/DataTable';
@@ -44,10 +51,14 @@ import type { Payment } from '../../types/models';
    views for those balances.
    ============================================================ */
 
-type TabKey = 'pl' | 'income' | 'expenses' | 'clients' | 'reservations' | 'aging' | 'balance' | 'deposits';
+type TabKey = 'pl' | 'income' | 'expenses' | 'clients' | 'reservations' | 'aging' | 'balance' | 'deposits' | 'ar' | 'withholding' | 'owners' | 'audit';
+
+/** all financial reports live in one group (second-level pills) */
+const FINANCIAL_KEYS: TabKey[] = ['withholding', 'ar', 'aging', 'balance', 'expenses', 'income', 'pl'];
+const isFinancial = (k: TabKey) => FINANCIAL_KEYS.includes(k);
 
 export function ReportsPage() {
-  const { units, contracts, reservations, clients, expenseCategories, agreements } = useDataStore();
+  const { units, contracts, reservations, clients, expenseCategories, agreements, owners: ownersList } = useDataStore();
   const lang = useLangStore((s) => s.lang);
   const ensure = usePaymentsCache((s) => s.ensure);
   const invalidate = usePaymentsCache((s) => s.invalidate);
@@ -104,7 +115,7 @@ export function ReportsPage() {
             out.push({
               date: p.date,
               receipt: p.receiptNo || '',
-              category: `${t('commissionOnRentL')} (${(u ? unitCommissionPct(u, con?.type) : 0).toFixed(1)}%)`,
+              category: `${t('commissionOnRentL')} (${commissionPctFor(p, u, con, agreements).toFixed(1)}%)`,
               client: who,
               unit: code,
               method: p.method || '',
@@ -181,29 +192,72 @@ export function ReportsPage() {
     [clients, contracts, reservations, payments, units, period],
   );
 
+  /* ---------- Accounts Receivable ---------- */
+  const { rows: arRows, aging: arAging } = useMemo(
+    () => buildReceivables({ contracts, reservations, payments, units, clients, agreements, owners: ownersList, asOf: to }),
+    [contracts, reservations, payments, units, clients, agreements, ownersList, to],
+  );
+  const arSummary = useMemo(
+    () => summarizeAR(arRows, arAging, units, contracts, agreements),
+    [arRows, arAging, units, contracts, agreements],
+  );
+
+  /* ---------- Withholding Tax ---------- */
+  const whtRows = useMemo(() => {
+    return payments
+      .filter((p) => p.type === 'income' && (p.withholdingAmount || 0) > 0 && p.date >= (from || '0000-01-01') && p.date <= to)
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .map((p) => {
+        const u = p.unitId ? units.find((x) => x.id === p.unitId) : undefined;
+        const con = p.contractId ? contracts.find((c) => c.id === p.contractId) : undefined;
+        const c = p.clientId ? clients.find((x) => x.id === p.clientId) : undefined;
+        return {
+          date: p.date,
+          receipt: p.receiptNo || '',
+          category: p.category || 'Rent',
+          client: con?.tenantName || c?.name || p.ownerName || '—',
+          unit: u ? unitCode(u) : '',
+          method: p.method || '',
+          gross: Number(p.amount || 0),
+          rate: Number(p.withholdingRate || 0),
+          tax: Number(p.withholdingAmount || 0),
+          net: Number(p.amount || 0) - Number(p.withholdingAmount || 0),
+        };
+      });
+  }, [payments, from, to, units, contracts, clients]);
+
   /* ---------- Balance Sheet (Office Account, as of `to`, same cached receipts) ---------- */
   const BS = useMemo(() => {
-    const owners = [...new Set(units.map((u) => u.ownerName || u.owner || '').filter(Boolean))];
+    // owners resolved through the owner directory (one owner = all their units)
+    const dir = buildOwnerDirectory(agreements, units, ownersList);
     let ownerPayables = 0;
-    const ownerRows = owners
+    let dueFromOwners = 0;
+    const ownerRows = dir
       .map((o) => {
-        const ids = units.filter((u) => (u.ownerName || u.owner) === o).map((u) => u.id);
-        const net = ownerUnitNet(ids, payments, units, contracts).net;
-        const payable = Math.max(0, net);
-        ownerPayables += payable;
-        return { owner: o, payable, net };
+        const net = ownerUnitNet(o.unitIds, payments, units, contracts, agreements, to).net;
+        return { owner: o.name, payable: Math.max(0, net), net };
       })
-      .filter((r) => r.payable > 0.005)
-      .sort((a, b) => b.payable - a.payable);
-    const receivables = F.outstanding;
+      .filter((r) => Math.abs(r.net) > 0.005);
+    ownerRows.forEach((r) => {
+      if (r.net > 0) ownerPayables += r.net;
+      else dueFromOwners += -r.net;
+    });
+    // OFFICE receivables = commission slice of unpaid rent + overpaid owners.
+    // The tenants' gross rent arrears belong to the owners, so they are memo only.
+    const receivables = officeReceivable(entries, units, contracts, agreements) + dueFromOwners;
     const cash = F.cashBalance;
     const depositsHeld = F.depositsHeld;
+    const withholdingCredit = F.withholdingCredit;
     // office retained earnings = balancing figure
-    const officeEquity = cash + receivables - depositsHeld - ownerPayables;
-    const totalAssets = cash + receivables;
+    const officeEquity = cash + receivables + withholdingCredit - depositsHeld - ownerPayables;
+    const totalAssets = cash + receivables + withholdingCredit;
     const totalLiab = depositsHeld + ownerPayables + officeEquity;
-    return { cash, receivables, depositsHeld, ownerPayables, officeEquity, ownerRows, totalAssets, totalLiab };
-  }, [units, payments, contracts, F]);
+    return {
+      cash, receivables, withholdingCredit, depositsHeld, ownerPayables, officeEquity, totalAssets, totalLiab,
+      ownerRows: ownerRows.filter((r) => r.payable > 0.005).sort((a, b) => b.payable - a.payable),
+      grossArrears: F.outstanding,
+    };
+  }, [units, payments, contracts, agreements, ownersList, entries, F]);
 
   const incomeTotal = incomeRows.reduce((a, r) => a + r.amount, 0);
   const expenseTotal = expenseRows.reduce((a, r) => a + r.amount, 0);
@@ -266,6 +320,30 @@ export function ReportsPage() {
     totalLiabEq: t('totalLiabEq'),
     bsBalanced: t('bsBalanced'),
     byOwnerLbl: t('byOwner'),
+    // new report labels
+    arTotalL: t('arTotalL'),
+    arItemsL: t('arItemsL'),
+    arOverdueL: t('arOverdueL'),
+    arOfficeShareL: t('arOfficeShareL'),
+    arOfficeShareNote: t('arOfficeShareNote'),
+    arFilteredL: t('arFilteredL'),
+    arAllTypes: t('arAllTypes'),
+    arAllUnits: t('arAllUnits'),
+    arNone: t('arNone'),
+    arPartyL: t('arPartyL'),
+    arRefL: t('arRefL'),
+    arDaysOverdueL: t('arDaysOverdueL'),
+    arTotalCol: t('arTotalCol'),
+    arPaidCol: t('arPaidCol'),
+    arRemainingCol: t('arRemainingCol'),
+    whtCreditL: t('whtCreditL'),
+    whtGrossL: t('whtGrossL'),
+    whtTotalL: t('whtTotalL'),
+    whtCreditNote: t('whtCreditNote'),
+    receipts: t('receipts'),
+    whtNone: t('whtNone'),
+    ownersReportHint: t('ownersReportHint'),
+    ownersActiveAgr: t('ownersActiveAgr'),
   });
 
   const printCurrent = () => {
@@ -282,7 +360,13 @@ export function ReportsPage() {
                 ? 'Reservations & Occupancy Report'
                 : tab === 'balance'
                   ? 'Balance Sheet — Office Account'
-                  : 'Aging Report',
+                  : tab === 'ar'
+                    ? 'Accounts Receivable'
+                    : tab === 'withholding'
+                      ? 'Withholding Tax Report'
+                      : tab === 'owners'
+                        ? 'Owners Report'
+                        : 'Audit Log',
       tab === 'pl'
         ? 'الأرباح والخسائر — حساب المكتب'
         : tab === 'income'
@@ -293,7 +377,13 @@ export function ReportsPage() {
               ? 'تقرير العملاء'
               : tab === 'balance'
                 ? 'الميزانية العمومية — حساب المكتب'
-                : 'تقرير الأعمار',
+                : tab === 'ar'
+                  ? 'الذمم المدينة'
+                  : tab === 'withholding'
+                    ? 'تقرير ضريبة الخصم والإضافة'
+                    : tab === 'owners'
+                      ? 'تقرير الملاك'
+                      : 'سجل التدقيق',
     );
     if (tab === 'pl') {
       printPL(
@@ -327,6 +417,28 @@ export function ReportsPage() {
       );
     } else if (tab === 'balance') {
       printBalanceSheet(BS, to, L);
+    } else if (tab === 'ar') {
+      printTableReport(
+        'Accounts Receivable',
+        'الذمم المدينة',
+        periodLabel,
+        [L.arPartyL, L.arRefL, L.arTotalCol, L.arPaidCol, L.arRemainingCol, L.arDaysOverdueL],
+        arRows.map((r) => [r.party, r.ref, fmtMoney(r.total), fmtMoney(r.paid), fmtMoney(r.remaining), String(r.daysOverdue)]),
+        `<td colspan="5">${L.arTotalL}</td><td class="text-right">${fmtMoney(arSummary.total)}</td>`,
+        `<div class="os-summary"><div class="stat-card"><div class="stat-label">${L.arTotalL}</div><div class="stat-value">${fmtMoney(arSummary.total)}</div></div><div class="stat-card"><div class="stat-label">${L.arOverdueL}</div><div class="stat-value text-red">${fmtMoney(arSummary.overdueTotal)}</div></div><div class="stat-card"><div class="stat-label">${L.arOfficeShareL}</div><div class="stat-value text-amber">${fmtMoney(arSummary.officeShare)}</div></div></div>`,
+      );
+    } else if (tab === 'withholding') {
+      const whtTotal = whtRows.reduce((a, r) => a + r.tax, 0);
+      const whtGross = whtRows.reduce((a, r) => a + r.gross, 0);
+      printTableReport(
+        'Withholding Tax Report',
+        'تقرير ضريبة الخصم والإضافة',
+        periodLabel,
+        [L.date, L.receipts, L.category, L.client, L.unit, L.method, L.whtGrossL, 'Rate %', L.whtTotalL, 'Net'],
+        whtRows.map((r) => [fmtDate(r.date), r.receipt, r.category, r.client, r.unit, r.method, fmtMoney(r.gross), String(r.rate), fmtMoney(r.tax), fmtMoney(r.net)]),
+        `<td colspan="7">${L.whtTotalL}</td><td class="text-right">${fmtMoney(whtTotal)}</td><td class="text-right"></td><td class="text-right"></td>`,
+        `<div class="os-summary"><div class="stat-card"><div class="stat-label">${L.whtGrossL}</div><div class="stat-value">${fmtMoney(whtGross)}</div></div><div class="stat-card"><div class="stat-label">${L.whtTotalL}</div><div class="stat-value text-red">${fmtMoney(whtTotal)}</div></div><div class="stat-card"><div class="stat-label">${L.whtCreditL}</div><div class="stat-value text-green">${fmtMoney(whtTotal)}</div></div></div>`,
+      );
     } else {
       printAging(
         entries,
@@ -401,25 +513,45 @@ export function ReportsPage() {
       </div>
 
       <Tabs
-        active={tab}
-        onChange={(k) => setTab(k as TabKey)}
+        active={isFinancial(tab) ? 'financial' : tab}
+        onChange={(k) => setTab(k === 'financial' ? (isFinancial(tab) ? tab : 'pl') : (k as TabKey))}
         tabs={[
-          { key: 'pl', label: t('pl'), icon: <BarChart3 size={14} /> },
-          { key: 'income', label: t('incomeReport'), icon: <DollarSign size={14} /> },
-          { key: 'expenses', label: t('expensesReport'), icon: <Receipt size={14} /> },
+          { key: 'financial', label: lang === 'ar' ? 'التقارير المالية' : 'Financial Reports', icon: <BarChart3 size={14} /> },
           { key: 'clients', label: t('clientsReport'), icon: <Users size={14} /> },
           { key: 'reservations', label: t('reservationsReport'), icon: <CalendarDays size={14} /> },
-          { key: 'aging', label: t('agingReport'), icon: <Hourglass size={14} /> },
-          { key: 'balance', label: t('balanceSheet'), icon: <Scale size={14} /> },
           { key: 'deposits', label: t('depositsTabL'), icon: <PiggyBank size={14} /> },
+          { key: 'owners', label: t('ownersReportT'), icon: <Users size={14} /> },
+          { key: 'audit', label: t('hubLogs'), icon: <Hourglass size={14} /> },
         ]}
       />
+
+      {isFinancial(tab) && (
+        <div className="flex flex-wrap gap-2 -mt-2">
+          {([
+            ['withholding', t('whtReportT')],
+            ['ar', t('arReportT')],
+            ['aging', t('agingReport')],
+            ['balance', t('balanceSheet')],
+            ['expenses', t('expensesReport')],
+            ['income', t('incomeReport')],
+            ['pl', t('pl')],
+          ] as [TabKey, string][]).map(([k, label]) => (
+            <button
+              key={k}
+              onClick={() => setTab(k)}
+              className={`px-3.5 h-8 rounded-full border text-[12px] font-bold transition-colors ${tab === k ? 'bg-accent text-white border-accent' : 'bg-surface text-ink2 border-line2 hover:text-ink'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {tab === 'pl' && (
         <div className="flex flex-col gap-4">
           <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
-            <StatCard tone="green" label={t('officeRevenueL')} value={fmtMoney(OF.officeRevenue)} sub={`${t('commissionOnRentL')}: ${fmtMoney(OF.commissionOnRent)} + ${t('commissionReceiptsL')}: ${fmtMoney(OF.commissionReceipts)} + ${t('feeIncomeL')}: ${fmtMoney(OF.feeIncome)} · ${t('keyHolderFeeLbl')}: ${fmtMoney(OF.keyHolderFeesCollected)}`} />
-            <StatCard tone="red" label={t('officeExpensesL')} value={fmtMoney(OF.officeExpenses)} />
+            <StatCard tone="green" label={t('officeRevenueL')} value={fmtMoney(OF.officeRevenue)} valueClass={signClass(OF.officeRevenue)} sub={`${t('commissionOnRentL')}: ${fmtMoney(OF.commissionOnRent)} + ${t('commissionReceiptsL')}: ${fmtMoney(OF.commissionReceipts)} + ${t('feeIncomeL')}: ${fmtMoney(OF.feeIncome)} · ${t('keyHolderFeeLbl')}: ${fmtMoney(OF.keyHolderFeesCollected)}`} />
+            <StatCard tone="red" label={t('officeExpensesL')} value={fmtMoney(-OF.officeExpenses)} valueClass={signClass(-OF.officeExpenses)} />
             <StatCard tone="amber" label={t('passThroughRentL')} value={fmtMoney(OF.passThroughRent)} sub={t('officeScopeNote')} />
             <StatCard
               tone={OF.officeNetProfit >= 0 ? 'teal' : 'red'}
@@ -482,7 +614,7 @@ export function ReportsPage() {
                   <tr>
                     <Td className="ps-6">{t('officeExpensesL')}</Td>
                     <Td right mono className="!text-red">
-                      ({fmtMoney(OF.officeExpenses)})
+                      {fmtMoney(-OF.officeExpenses)}
                     </Td>
                   </tr>
                   <tr className="bg-surface2">
@@ -516,7 +648,7 @@ export function ReportsPage() {
       {tab === 'income' && (
         <div className="flex flex-col gap-4">
           <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
-            <StatCard tone="green" label={t('officeRevenueL')} value={fmtMoney(incomeTotal)} sub={t('officeAccountL')} />
+            <StatCard tone="green" label={t('officeRevenueL')} value={fmtMoney(incomeTotal)} valueClass={signClass(incomeTotal)} sub={t('officeAccountL')} />
             <StatCard tone="indigo" label={t('commissionOnRentL')} value={fmtMoney(OF.commissionOnRent)} sub={t('passThroughRentL') + ': ' + fmtMoney(OF.passThroughRent)} />
             <StatCard tone="blue" label={t('feeIncomeL')} value={fmtMoney(OF.feeIncome + OF.commissionReceipts)} sub={`${t('keyHolderFeeLbl')}: ${fmtMoney(OF.keyHolderFeesCollected)}`} />
             <StatCard tone="gray" label={t('depositsHeld')} value={fmtMoney(OF.depositsHeld)} sub={t('depositsNote')} />
@@ -597,7 +729,7 @@ export function ReportsPage() {
       {tab === 'expenses' && (
         <div className="flex flex-col gap-4">
           <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
-            <StatCard tone="red" label={t('officeExpensesL')} value={fmtMoney(expenseTotal)} sub={`${expenseRows.length} ${t('expensesT')}`} />
+            <StatCard tone="red" label={t('officeExpensesL')} value={fmtMoney(-expenseTotal)} valueClass={signClass(-expenseTotal)} sub={`${expenseRows.length} ${t('expensesT')}`} />
             <StatCard tone="green" label={t('officeRevenueL')} value={fmtMoney(OF.officeRevenue)} />
             <StatCard tone="amber" label={t('passThroughRentL')} value={fmtMoney(OF.passThroughRent)} />
             <StatCard tone={OF.officeNetProfit >= 0 ? 'teal' : 'red'} label={t('officeNetProfitL')} value={fmtMoney(OF.officeNetProfit)} valueClass={OF.officeNetProfit >= 0 ? 'text-green' : 'text-red'} />
@@ -629,7 +761,7 @@ export function ReportsPage() {
                       </Td>
                       <Td center>{c.count}</Td>
                       <Td right mono className="!text-red font-bold">
-                        -{fmtMoney(c.amount)}
+                        {fmtMoney(-c.amount)}
                       </Td>
                       <Td right mono>{expenseTotal ? ((c.amount * 100) / expenseTotal).toFixed(1) : 0}%</Td>
                     </tr>
@@ -672,7 +804,7 @@ export function ReportsPage() {
                         <span className="text-[12px]">{r.notes || '—'}</span>
                       </Td>
                       <Td right mono className="!text-red font-bold">
-                        -{fmtMoney(r.amount)}
+                        {fmtMoney(-r.amount)}
                       </Td>
                     </tr>
                   ))}
@@ -733,7 +865,7 @@ export function ReportsPage() {
                         {fmtMoney(r.commission)}
                       </Td>
                       <Td right mono className={r.outstanding > 0 ? '!text-red font-bold' : '!text-green font-bold'}>
-                        {fmtMoney(r.outstanding)}
+                        {fmtMoney(-r.outstanding)}
                       </Td>
                     </tr>
                   ))}
@@ -796,7 +928,7 @@ export function ReportsPage() {
                   </tr>
                   <tr>
                     <Td>{t('receivablesB')}</Td>
-                    <Td right mono className={BS.receivables > 0 ? '!text-amber font-bold' : 'font-bold'}>{fmtMoney(BS.receivables)}</Td>
+                    <Td right mono className={BS.receivables > 0 ? '!text-green font-bold' : 'font-bold'}>{fmtMoney(BS.receivables)}</Td>
                   </tr>
                   <tr className="bg-surface2">
                     <Td>
@@ -807,6 +939,7 @@ export function ReportsPage() {
                 </tbody>
               </Table>
               <div className="text-[11px] text-ink3 mt-2">{t('cashBalanceNote')}</div>
+              <div className="text-[11px] text-ink3 mt-1">{t('memo')}: {t('grossArrearsL')} {fmtMoney(BS.grossArrears)} — {t('grossArrearsNote')}</div>
             </div>
 
             {/* Liabilities & Equity */}
@@ -822,11 +955,11 @@ export function ReportsPage() {
                 <tbody>
                   <tr>
                     <Td>{t('depositsHeld')}</Td>
-                    <Td right mono className="!text-red font-bold">{fmtMoney(BS.depositsHeld)}</Td>
+                    <Td right mono className="!text-green font-bold">{fmtMoney(BS.depositsHeld)}</Td>
                   </tr>
                   <tr>
                     <Td>{t('ownerPayables')}</Td>
-                    <Td right mono className="!text-amber font-bold">{fmtMoney(BS.ownerPayables)}</Td>
+                    <Td right mono className="!text-green font-bold">{fmtMoney(BS.ownerPayables)}</Td>
                   </tr>
                   <tr>
                     <Td>{t('officeEquity')}</Td>
@@ -883,6 +1016,10 @@ export function ReportsPage() {
       {tab === 'reservations' && <ReservationsReport payments={payments} from={from} to={to} />}
 
       {tab === 'deposits' && <DepositReport />}
+      {tab === 'ar' && <ARTable rows={arRows} summary={arSummary} from={from} to={to} />}
+      {tab === 'withholding' && <WithholdingReport rows={whtRows} from={from} to={to} />}
+      {tab === 'owners' && <OwnersReport />}
+      {tab === 'audit' && <AuditLog />}
     </div>
   );
 }

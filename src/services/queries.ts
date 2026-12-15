@@ -9,16 +9,23 @@ import type { Payment } from '../types/models';
    filtered (date range / linked ids) with a hard limit.
    ============================================================ */
 
-function mapSnap(snap: { forEach: (cb: (d: { id: string; data: () => unknown }) => void) => void }): Payment[] {
+function mapSnap(snap: { forEach: (cb: (d: { id: string; data: () => unknown }) => void) => void }, includeVoided = false): Payment[] {
   const arr: Payment[] = [];
-  snap.forEach((d) => arr.push({ ...(d.data() as Payment), id: d.id }));
+  snap.forEach((d) => {
+    const p = { ...(d.data() as Payment), id: d.id };
+    if (includeVoided || !p.voided) arr.push(p);
+  });
   return arr;
 }
 
+/** voided payments are invisible to every calculation unless explicitly requested */
+const live = (p: Payment) => !p.voided;
+
 /** payments in a date range (inclusive), newest first */
-export async function fetchPaymentsInRange(from?: string, to?: string, max = 500): Promise<Payment[]> {
+export async function fetchPaymentsInRange(from?: string, to?: string, max = 500, includeVoided = false): Promise<Payment[]> {
   if (isLocalMode) {
     return readLocalCollection<Payment>('payments')
+      .filter((payment) => includeVoided || live(payment))
       .filter((payment) => (!from || payment.date >= from) && (!to || payment.date <= to))
       .sort((a, b) => b.date.localeCompare(a.date))
       .slice(0, max);
@@ -35,14 +42,14 @@ export async function fetchPaymentsInRange(from?: string, to?: string, max = 500
   }
   constraints.push(limit(max));
   const snap = await getDocs(query(collection(db, NS + '_payments'), ...constraints));
-  return mapSnap(snap);
+  return mapSnap(snap, includeVoided);
 }
 
 /** all payments linked to one contract (equality only — no composite index needed) */
 export async function fetchPaymentsByContract(contractId: string): Promise<Payment[]> {
   if (isLocalMode) {
     return readLocalCollection<Payment>('payments')
-      .filter((payment) => payment.contractId === contractId)
+      .filter((payment) => payment.contractId === contractId && live(payment))
       .sort((a, b) => a.date.localeCompare(b.date));
   }
   const snap = await getDocs(query(collection(db, NS + '_payments'), where('contractId', '==', contractId)));
@@ -53,7 +60,7 @@ export async function fetchPaymentsByContract(contractId: string): Promise<Payme
 export async function fetchPaymentsByContracts(contractIds: string[]): Promise<Payment[]> {
   if (isLocalMode) {
     const ids = new Set(contractIds);
-    return readLocalCollection<Payment>('payments').filter((payment) => !!payment.contractId && ids.has(payment.contractId));
+    return readLocalCollection<Payment>('payments').filter((payment) => live(payment) && !!payment.contractId && ids.has(payment.contractId));
   }
   const out: Payment[] = [];
   for (let i = 0; i < contractIds.length; i += 10) {
@@ -69,7 +76,7 @@ export async function fetchOwnerPayments(ownerName: string, unitIds: string[]): 
   if (isLocalMode) {
     const ids = new Set(unitIds);
     return readLocalCollection<Payment>('payments').filter(
-      (payment) => ids.has(payment.unitId || '') || (!!ownerName && payment.ownerName === ownerName),
+      (payment) => live(payment) && (ids.has(payment.unitId || '') || (!!ownerName && payment.ownerName === ownerName)),
     );
   }
   const out: Payment[] = [];

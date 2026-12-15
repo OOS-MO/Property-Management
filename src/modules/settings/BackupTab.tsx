@@ -4,12 +4,11 @@ import { useSettingsStore } from '../../store/settings';
 import { useLangStore, t } from '../../lib/i18n';
 import { toast } from '../../store/toast';
 import { todayISO } from '../../lib/format';
-import { db, isLocalMode, NS } from '../../firebase/client';
-import { addLocalDocument, deleteLocalDocument } from '../../lib/localDatabase';
+import { BACKUP_COLLECTIONS, buildBackup, deleteAllTransactions, downloadBackup, normalizeBackup, restoreBackup } from '../../services/backup';
+import { invalidatePaymentsCache } from '../../store/paymentsCache';
 import { confirmDialog } from '../../components/ui/Confirm';
 import { StatCard } from '../../components/ui/feedback';
 import { Button } from '../../components/ui/primitives';
-import { writeBatch, serverTimestamp, doc, collection } from 'firebase/firestore';
 
 /* ============================================================
    BACKUP & RESTORE — JSON export, batch import (writeBatch),
@@ -29,28 +28,13 @@ export function BackupTab() {
     agreements: state.agreements.length,
   };
 
-  const exportAll = () => {
-    const data = {
-      version: 3,
-      app: 'OOS Property Management ERP',
-      exportedAt: new Date().toISOString(),
-      settings,
-      units: state.units,
-      clients: state.clients,
-      reservations: state.reservations,
-      owner_agreements: state.agreements,
-      contracts: state.contracts,
-      expense_categories: state.expenseCategories,
-      contract_clauses: state.clauseTemplates,
-    };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `oos-rental-backup-${todayISO()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast(t('backupExported'), 'success');
+  const exportAll = async () => {
+    try {
+      downloadBackup(await buildBackup(settings as unknown as Record<string, unknown>), todayISO());
+      toast(t('backupExported'), 'success');
+    } catch (e) {
+      toast('Export failed: ' + (e as Error).message, 'error');
+    }
   };
 
   const importBackup = () => {
@@ -60,56 +44,19 @@ export function BackupTab() {
   const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    const text = await f.text();
     try {
-      const data = JSON.parse(text);
-      if (!data.units || !data.clients) {
+      const file = normalizeBackup(JSON.parse(await f.text()));
+      if (!file) {
         toast(t('invalidBackup'), 'error');
         return;
       }
-      const ok = await confirmDialog(`${t('importedN')}: ${data.units.length} units, ${data.clients.length} clients…`, true);
+      const counts = BACKUP_COLLECTIONS.map((c) => `${c}: ${file.collections[c]?.length || 0}`).join(' · ');
+      const ok = await confirmDialog(`${t('restoreQ')}\n${counts}`, true);
       if (!ok) return;
-
-      if (isLocalMode) {
-        let count = 0;
-        const push = (colName: string, items: Record<string, unknown>[]) => {
-          items.forEach(({ id: _id, createdAt: _createdAt, ...rest }) => {
-            addLocalDocument(colName, { ...rest, createdAt: new Date().toISOString() });
-            count++;
-          });
-        };
-        push('units', data.units || []);
-        push('clients', data.clients || []);
-        push('reservations', data.reservations || []);
-        push('owner_agreements', data.owner_agreements || []);
-        push('contracts', data.contracts || []);
-        push('expense_categories', data.expense_categories || []);
-        push('contract_clauses', data.contract_clauses || []);
-        if (data.settings) await saveSettings(data.settings);
-        toast(`${t('importedN')}: ${count}`, 'success');
-        state.loadAll();
-        return;
-      }
-
-      const batch = writeBatch(db);
-      let count = 0;
-      const push = (colName: string, item: Record<string, unknown>) => {
-        const { id, createdAt, ...rest } = item;
-        const ref = doc(collection(db, NS + '_' + colName));
-        batch.set(ref, { ...rest, createdAt: serverTimestamp() });
-        count++;
-      };
-      (data.units || []).forEach((u: Record<string, unknown>) => push('units', u));
-      (data.clients || []).forEach((c: Record<string, unknown>) => push('clients', c));
-      (data.reservations || []).forEach((r: Record<string, unknown>) => push('reservations', r));
-      (data.owner_agreements || []).forEach((a: Record<string, unknown>) => push('owner_agreements', a));
-      (data.contracts || []).forEach((c: Record<string, unknown>) => push('contracts', c));
-      (data.expense_categories || []).forEach((c: Record<string, unknown>) => push('expense_categories', c));
-      (data.contract_clauses || []).forEach((c: Record<string, unknown>) => push('contract_clauses', c));
-      await batch.commit();
-      if (data.settings) await saveSettings(data.settings);
-      toast(`${t('importedN')}: ${count}`, 'success');
-      state.loadAll();
+      const n = await restoreBackup(file);
+      if (file.settings) await saveSettings(file.settings as never);
+      toast(`${t('importedN')}: ${n}`, 'success');
+      await state.loadAll();
     } catch (err) {
       toast('Failed to import: ' + (err as Error).message, 'error');
     } finally {
@@ -118,24 +65,15 @@ export function BackupTab() {
   };
 
   const deleteAllTx = async () => {
-    const ok1 = await confirmDialog(t('deleteAllTxQ'), true);
-    if (!ok1) return;
-    const ok2 = await confirmDialog(t('sureQ'), true);
-    if (!ok2) return;
+    if (!(await confirmDialog(t('deleteAllTxQ'), true))) return;
+    if (!(await confirmDialog(t('sureQ'), true))) return;
     try {
-      if (isLocalMode) {
-        state.reservations.forEach((r) => deleteLocalDocument('reservations', r.id));
-        state.contracts.forEach((c) => deleteLocalDocument('contracts', c.id));
-        toast(t('deleteAllTx'), 'success');
-        state.loadAll();
-        return;
-      }
-      const batch = writeBatch(db);
-      state.reservations.forEach((r) => batch.delete(doc(db, NS + '_reservations', r.id)));
-      state.contracts.forEach((c) => batch.delete(doc(db, NS + '_contracts', c.id)));
-      await batch.commit();
-      toast(t('deleteAllTx'), 'success');
-      state.loadAll();
+      // safety net: a full backup is downloaded BEFORE anything is removed
+      downloadBackup(await buildBackup(settings as unknown as Record<string, unknown>), todayISO());
+      const n = await deleteAllTransactions();
+      invalidatePaymentsCache();
+      toast(`${t('deleteAllTx')}: ${n}`, 'success');
+      await state.loadAll();
     } catch (e) {
       toast('Delete failed: ' + (e as Error).message, 'error');
     }

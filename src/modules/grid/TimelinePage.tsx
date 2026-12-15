@@ -29,7 +29,7 @@ const COLORS = {
   short: '#16A34A',
   owner: '#F76B15',
   maintenance: '#E5484D',
-  unconfirmed: '#8B5CF6',
+  unconfirmed: '#EAB308',
   vacant: '#E9EDF3',
 };
 
@@ -234,7 +234,14 @@ export function TimelinePage() {
     return out;
   };
 
-  const sortedUnits = useMemo(() => units.slice().sort((a, b) => unitCode(a).localeCompare(unitCode(b))), [units]);
+  // units with NO booking in the visible range float to the top automatically; the rest follow by code
+  const blocksByUnit = new Map<string, Block[]>();
+  units.forEach((u) => blocksByUnit.set(u.id, blocksFor(u.id)));
+  const sortedUnits = units.slice().sort((a, b) => {
+    const av = (blocksByUnit.get(a.id) || []).length === 0 ? 0 : 1;
+    const bv = (blocksByUnit.get(b.id) || []).length === 0 ? 0 : 1;
+    return av - bv || unitCode(a).localeCompare(unitCode(b));
+  });
   const monthReservations = reservations.filter((r) => r.status !== 'cancelled' && r.checkIn <= range.endISO && r.checkOut >= range.startISO).length;
 
   /* ---------- header label + navigation ---------- */
@@ -405,7 +412,7 @@ export function TimelinePage() {
 
             {/* rows */}
             {sortedUnits.map((u) => {
-              const blocks = blocksFor(u.id);
+              const blocks = blocksByUnit.get(u.id) || [];
               const status = u.status === 'maintenance' ? 'maintenance' : u.status === 'owner_stay' ? 'owner' : null;
               return (
                 <div key={u.id} className="flex border-b border-line last:border-b-0">

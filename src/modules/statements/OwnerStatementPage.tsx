@@ -14,7 +14,6 @@ import { TransferForm } from '../payments/TransferForm';
 import { printOwnerStatement, type StatementMovement } from '../../lib/print/statements';
 import { buildOwnerStatement } from '../../lib/ownerStatement';
 import { buildOwnerDirectory, ownerMatches, type OwnerRecord } from '../../lib/owners';
-import { occupancyRows, reservationPaymentStatus } from '../../lib/stays';
 import type { Payment, Reservation, Unit } from '../../types/models';
 
 /* ============================================================
@@ -29,7 +28,7 @@ import type { Payment, Reservation, Unit } from '../../types/models';
    ============================================================ */
 
 export function OwnerStatementPage() {
-  const { units, agreements, expenseCategories, reservations, clients, contracts } = useDataStore();
+  const { units, agreements, expenseCategories, reservations, clients, contracts, owners: ownerRecs } = useDataStore();
   const lang = useLangStore((s) => s.lang);
 
   const [ownerKey, setOwnerKey] = useState('');
@@ -43,7 +42,7 @@ export function OwnerStatementPage() {
   const [transferOpen, setTransferOpen] = useState(false);
 
   /** owners derived from agreements + units; spelling/phone variants merge into one */
-  const owners = useMemo(() => buildOwnerDirectory(agreements, units), [agreements, units]);
+  const owners = useMemo(() => buildOwnerDirectory(agreements, units, ownerRecs), [agreements, units, ownerRecs]);
 
   useEffect(() => {
     if (!ownerKey && owners.length) setOwnerKey(owners[0].key);
@@ -109,6 +108,8 @@ export function OwnerStatementPage() {
         units,
         agreements,
         contracts,
+        reservations,
+        clients,
         expenseCategories,
         unitIds,
         from,
@@ -116,18 +117,7 @@ export function OwnerStatementPage() {
         lang,
         t,
       }),
-    [payments, units, agreements, contracts, expenseCategories, unitIds, from, to, lang, t],
-  );
-
-  /** stays of the selected units with their payment status (Paid / Partial / Unpaid) */
-  const stays = useMemo(() => occupancyRows(units, reservations, contracts, clients, payments, unitIds), [units, reservations, contracts, clients, payments, unitIds]);
-  const stayTotals = useMemo(
-    () => ({
-      paid: stays.filter((s) => s.paymentStatus === 'paid').length,
-      partial: stays.filter((s) => s.paymentStatus === 'partial').length,
-      unpaid: stays.filter((s) => s.paymentStatus === 'unpaid').length,
-    }),
-    [stays],
+    [payments, units, agreements, contracts, reservations, clients, expenseCategories, unitIds, from, to, lang, t],
   );
 
   const ownerItems: ComboItem[] = owners.map((o) => ({
@@ -151,6 +141,7 @@ export function OwnerStatementPage() {
     type: r.type,
     unit: r.unit,
     method: r.method,
+    movement: r.movement,
     desc: r.desc,
     dr: r.dr,
     cr: r.cr,
@@ -281,8 +272,8 @@ export function OwnerStatementPage() {
         </div>
       </div>
 
-      {/* DR / CR legend — also rendered in print */}
-      <div className="bg-surface border border-line rounded-lg px-4 py-2.5 text-[11.5px] text-ink2 leading-relaxed print:shadow-none print:border-0 print:px-0">
+      {/* DR / CR legend — printed statement only */}
+      <div className="hidden print:block text-[11.5px] text-ink2 leading-relaxed">
         <b className="text-green">{t('crL')}</b> = {t('incomeT')} · <b className="text-red">{t('drL')}</b> = {t('commissionI')} / {t('expense')} / {t('payoutToOwner')} / {t('keyHolderFeeCharged')} · {t('balanceRunning')} = {t('crL')} − {t('drL')} ({t('payableL')})
       </div>
 
@@ -313,59 +304,13 @@ export function OwnerStatementPage() {
         </div>
       </div>
 
-      {/* stays with payment status */}
-      {stays.length > 0 && (
-        <div className="bg-surface border border-line rounded-lg shadow-card p-4 print:hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div className="font-bold text-[13.5px]">{t('portalOccupancy')} ({stays.length})</div>
-            <div className="flex gap-1.5">
-              <Badge tone="green">{t('payStatusPaid')}: {stayTotals.paid}</Badge>
-              <Badge tone="orange">{t('payStatusPartial')}: {stayTotals.partial}</Badge>
-              <Badge tone="red">{t('payStatusUnpaid')}: {stayTotals.unpaid}</Badge>
-            </div>
-          </div>
-          <TableWrap className="!max-h-72">
-            <Table minWidth="760px">
-              <thead>
-                <tr>
-                  <Th>{t('unit')}</Th>
-                  <Th>{t('occupant')}</Th>
-                  <Th>{t('checkInOut')}</Th>
-                  <Th right>{t('totalLbl')}</Th>
-                  <Th right>{t('totalPaidLbl')}</Th>
-                  <Th right>{t('balanceL')}</Th>
-                  <Th>{t('filterPayStatusL')}</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {stays.map((s) => (
-                  <tr key={s.key}>
-                    <Td><span className="mono text-[12.5px] font-bold text-accent">{s.unitCode}</span></Td>
-                    <Td>{s.occupant || '—'}</Td>
-                    <Td mono>{fmtDate(s.checkIn)} → {fmtDate(s.checkOut)}</Td>
-                    <Td right mono>{fmtMoney(s.amount)}</Td>
-                    <Td right mono className="!text-green">{fmtMoney(s.paid)}</Td>
-                    <Td right mono className={s.balance > 0 ? '!text-red font-bold' : ''}>{fmtMoney(s.balance)}</Td>
-                    <Td>
-                      {s.paymentStatus === 'paid' ? <Badge tone="green">{t('payStatusPaid')}</Badge>
-                        : s.paymentStatus === 'partial' ? <Badge tone="orange">{t('payStatusPartial')}</Badge>
-                          : <Badge tone="red">{t('payStatusUnpaid')}</Badge>}
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          </TableWrap>
-        </div>
-      )}
-
       <div className="bg-surface border border-line rounded-lg shadow-card p-4 print:shadow-none print:border-0 print:p-0">
         <div className="font-bold text-[13.5px] mb-3 print:hidden">{t('movements')} ({rows.length})</div>
         {rows.length === 0 ? (
           <EmptyState text={loading ? t('loading') : t('noMovements')} />
         ) : (
           <TableWrap className="!max-h-none">
-            <Table minWidth="1000px">
+            <Table minWidth="1150px">
               <thead>
                 <tr>
                   <Th>{t('date')}</Th>
@@ -373,7 +318,8 @@ export function OwnerStatementPage() {
                   <Th>{t('type')}</Th>
                   <Th>{t('unit')}</Th>
                   <Th>{t('method')}</Th>
-                  <Th>{t('transferMovement')}</Th>
+                  <Th>{t('movement')}</Th>
+                  <Th>{t('description')}</Th>
                   <Th right>{t('drL')}</Th>
                   <Th right>{t('crL')}</Th>
                   <Th right>{t('balanceRunning')}</Th>
@@ -389,7 +335,8 @@ export function OwnerStatementPage() {
                     </Td>
                     <Td><span className="mono text-[12.5px] font-bold text-accent">{m.unit}</span></Td>
                     <Td>{m.method || '—'}</Td>
-                    <Td>{m.desc}</Td>
+                    <Td className="font-semibold">{m.movement}</Td>
+                    <Td>{m.desc || '—'}</Td>
                     <Td right mono className={m.dr > 0 ? '!text-red font-bold' : ''}>{m.dr > 0 ? fmtMoney(m.dr) : '—'}</Td>
                     <Td right mono className={m.cr > 0 ? '!text-green font-bold' : ''}>{m.cr > 0 ? fmtMoney(m.cr) : '—'}</Td>
                     <Td right mono className="font-bold">

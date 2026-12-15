@@ -27,6 +27,7 @@ export function AgreementPortalModal({
 }) {
   const [enabled, setEnabled] = useState(agreement.portalEnabled !== false && !!agreement.portalToken);
   const [mask, setMask] = useState(!!agreement.portalMaskNames);
+  const [showOcc, setShowOcc] = useState(agreement.portalShowOccupancy !== false);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -79,6 +80,11 @@ export function AgreementPortalModal({
     await persist({ portalMaskNames: !mask });
   };
 
+  const saveShowOcc = async () => {
+    setShowOcc(!showOcc);
+    await persist({ portalShowOccupancy: !showOcc });
+  };
+
   return (
     <Modal open onClose={onClose} size="md" title={`${t('portalLink')} · ${agreement.agreementNo || ''}`}>
       <div className="flex flex-col gap-3">
@@ -98,6 +104,12 @@ export function AgreementPortalModal({
             </Button>
           </div>
         </Field>
+
+        <label className="flex items-center gap-2 text-[12.5px] text-ink2 cursor-pointer select-none">
+          <input type="checkbox" checked={showOcc} onChange={saveShowOcc} disabled={busy} className="w-4 h-4 accent-[var(--accent)]" />
+          {t('portalShowOccupancy')}
+        </label>
+        <p className="text-[11px] text-ink3 -mt-1.5">{t('portalShowOccupancyHint')}</p>
 
         <label className="flex items-center gap-2 text-[12.5px] text-ink2 cursor-pointer select-none">
           <input type="checkbox" checked={mask} onChange={saveMask} disabled={busy} className="w-4 h-4 accent-[var(--accent)]" />

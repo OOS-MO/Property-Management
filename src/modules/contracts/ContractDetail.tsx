@@ -17,7 +17,7 @@ import { contractClauses } from '../../lib/contractClauses';
 import { printPaymentReceipt } from '../../lib/print/receipts';
 import { PaymentForm } from '../payments/PaymentForm';
 import { confirmDialog } from '../../components/ui/Confirm';
-import { fsDelete, fsUpdate } from '../../services/firestore';
+import { deleteAudited } from '../../services/audit';
 import { EarlyTerminationModal } from './EarlyTerminationModal';
 import type { Contract, Payment } from '../../types/models';
 
@@ -61,15 +61,14 @@ export function ContractDetail({
   const ams = u ? unitAmenities(u) : [];
 
   const remove = async () => {
+    if (payments.some((p) => p.contractId === contract.id && !p.voided)) {
+      toast(t('contractHasPayments'), 'error');
+      return;
+    }
     const ok = await confirmDialog(contract.status === 'active' ? t('deleteResQ') : t('deleteTxQ'), true);
     if (!ok) return;
     try {
-      for (const p of payments) {
-        if (p.contractId === contract.id) {
-          await fsUpdate('payments', p.id, { contractId: null });
-        }
-      }
-      await fsDelete('contracts', contract.id);
+      await deleteAudited('contracts', contract, `${contract.contractNo || contract.id} · ${contract.tenantName || ''}`);
       toast(t('contractDeleted'), 'success');
       onDeleted();
     } catch (e) {
@@ -155,7 +154,7 @@ export function ContractDetail({
           </div>
           <div>
             <div className="text-[11.5px] font-semibold text-ink2">{t('paymentDay')}</div>
-            <span className="mono text-[12.5px]">{contract.type !== 'long' ? '—' : contract.paymentDay ? '#' + contract.paymentDay : t('paymentDayStartL')}</span>
+            <span className="mono text-[12.5px]">{contract.type !== 'long' ? '—' : contract.paymentDay ? `${t('paymentDay')} ${contract.paymentDay}` : `${t('paymentDayStartL')} (${contract.dateFrom ? Number(contract.dateFrom.slice(8, 10)) : '—'})`}</span>
           </div>
           <div>
             <div className="text-[11.5px] font-semibold text-ink2">{t('totalLbl')}</div>

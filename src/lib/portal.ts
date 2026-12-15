@@ -1,5 +1,5 @@
 import { buildOwnerDirectory } from './owners';
-import type { Client, Contract, ExpenseCategory, OwnerAgreement, Payment, Reservation, Unit } from '../types/models';
+import type { Client, Contract, ExpenseCategory, Owner, OwnerAgreement, Payment, Reservation, Unit } from '../types/models';
 import { useDataStore } from '../store/data';
 import { fetchOwnerPayments } from '../services/queries';
 import { unitAddress, unitCode } from './codes';
@@ -31,6 +31,8 @@ export interface OwnerPortalBundle {
   stays: OccupancyRow[];
   statement: { rows: StatementMovementRow[]; totals: OwnerStatementTotals };
   maskNames: boolean;
+  /** owner chose to show / hide the Occupancy Schedule on the portal */
+  showOccupancy: boolean;
   asOf: string;
 }
 
@@ -40,6 +42,7 @@ export interface PortalReference {
   contracts: Contract[];
   clients: Client[];
   agreements: OwnerAgreement[];
+  owners?: Owner[];
   expenseCategories: ExpenseCategory[];
 }
 
@@ -72,6 +75,7 @@ const localPortalSource: PortalDataSource = {
       contracts: s.contracts,
       clients: s.clients,
       agreements: s.agreements,
+      owners: s.owners,
       expenseCategories: s.expenseCategories,
     };
   },
@@ -112,7 +116,7 @@ export async function loadOwnerPortalBundle(token: string): Promise<OwnerPortalB
   const ownerName = agreement.ownerName || '';
   // the same person may be spelled differently or sit on several agreements:
   // resolve the owner through the directory so ALL of their units are covered
-  const dir = buildOwnerDirectory(ref.agreements, ref.units);
+  const dir = buildOwnerDirectory(ref.agreements, ref.units, ref.owners || []);
   const rec = dir.find((o) => o.unitIds.includes(agreement.unitId) || o.names.includes(ownerName));
   const ownerUnitIds = new Set(rec ? rec.unitIds : []);
   const ownerUnits = ref.units.filter((u) => ownerUnitIds.has(u.id) || (u.ownerName || u.owner) === ownerName);
@@ -124,11 +128,15 @@ export async function loadOwnerPortalBundle(token: string): Promise<OwnerPortalB
   const payments = [...payMap.values()];
 
   const lang = useLangStore.getState().lang;
+  // masked portals must not leak guest names through the statement description either
+  const maskNamesEarly = !!agreement.portalMaskNames;
   const statement = buildOwnerStatement({
     payments,
     units: ref.units,
     agreements: ref.agreements,
-    contracts: ref.contracts,
+    contracts: maskNamesEarly ? ref.contracts.map((c) => ({ ...c, tenantName: '' })) : ref.contracts,
+    reservations: ref.reservations,
+    clients: maskNamesEarly ? [] : ref.clients,
     expenseCategories: ref.expenseCategories,
     unitIds,
     lang,
@@ -136,11 +144,14 @@ export async function loadOwnerPortalBundle(token: string): Promise<OwnerPortalB
   });
 
   const maskNames = !!agreement.portalMaskNames;
-  const stays = occupancyRows(ref.units, ref.reservations, ref.contracts, ref.clients, payments, unitIds).map((row) => ({
+  const showOccupancy = agreement.portalShowOccupancy !== false;
+  const allStays = occupancyRows(ref.units, ref.reservations, ref.contracts, ref.clients, payments, unitIds).map((row) => ({
     ...row,
     occupant: maskNames ? translate('portalGuestMasked') : row.occupant,
     contact: maskNames ? '' : row.contact,
   }));
+  // when the schedule is switched off nothing about the stays leaves the server-side bundle
+  const stays = showOccupancy ? allStays : [];
 
   return {
     ownerName,
@@ -155,6 +166,7 @@ export async function loadOwnerPortalBundle(token: string): Promise<OwnerPortalB
     stays,
     statement,
     maskNames,
+    showOccupancy,
     asOf: new Date().toISOString().slice(0, 10),
   };
 }

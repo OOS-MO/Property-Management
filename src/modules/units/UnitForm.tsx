@@ -8,11 +8,16 @@ import { toast } from '../../store/toast';
 import { fsAdd, fsUpdate } from '../../services/firestore';
 import { AMENITIES, amenityLabel, makeUnitCode, unitCode } from '../../lib/codes';
 import { confirmDialog } from '../../components/ui/Confirm';
-import { fsDelete } from '../../services/firestore';
+import { deleteAudited } from '../../services/audit';
+import { Combobox, type ComboItem } from '../../components/ui/Combobox';
+import { buildOwnerDirectory, ownerMatches } from '../../lib/owners';
+import { ensureOwner } from '../../services/owners';
 import type { Unit } from '../../types/models';
 
 export function UnitForm({ editing, onClose, onSaved }: { editing: Unit | 'new' | null; onClose: () => void; onSaved: () => void }) {
   const units = useDataStore((s) => s.units);
+  const agreements = useDataStore((s) => s.agreements);
+  const ownerRecs = useDataStore((s) => s.owners);
   const settings = useSettingsStore((s) => s.settings);
   const lang = useLangStore((s) => s.lang);
 
@@ -26,6 +31,8 @@ export function UnitForm({ editing, onClose, onSaved }: { editing: Unit | 'new' 
   const [building, setBuilding] = useState(u?.building || '');
   const [floor, setFloor] = useState(u?.floor || '');
   const [unitNo, setUnitNo] = useState(u?.unitNo || '');
+  const [ownerId, setOwnerId] = useState<string | undefined>(u?.ownerId);
+  const [pickedName, setPickedName] = useState(u ? u.ownerName || u.owner || '' : '');
   const [owner, setOwner] = useState(u ? u.ownerName || u.owner || '' : '');
   const [ownerPhone, setOwnerPhone] = useState(u?.ownerPhone || '');
   const [ownerEmail, setOwnerEmail] = useState(u?.ownerEmail || '');
@@ -43,9 +50,28 @@ export function UnitForm({ editing, onClose, onSaved }: { editing: Unit | 'new' 
   const [notes, setNotes] = useState(u?.notes || '');
 
   const open = true;
+  const directory = useMemo(() => buildOwnerDirectory(agreements, units, ownerRecs), [agreements, units, ownerRecs]);
+  const ownerItems: ComboItem[] = directory.map((o) => ({
+    key: o.key,
+    title: o.name,
+    subtitle: o.phones[0] || '',
+    trailing: `${o.unitIds.length} ${t('units')}`,
+  }));
+  const pickOwner = (key: string) => {
+    const o = directory.find((x) => x.key === key);
+    if (!o) return;
+    setOwnerId(o.ownerId);
+    setOwner(o.name);
+    setPickedName(o.name);
+    setOwnerPhone(o.phones[0] || '');
+    const rec = ownerRecs.find((x) => x.id === o.ownerId);
+    const unitWithMail = units.find((x) => o.unitIds.includes(x.id) && x.ownerEmail);
+    setOwnerEmail(rec?.email || unitWithMail?.ownerEmail || '');
+  };
+
   const codePreview = makeUnitCode(building, floor, unitNo) || (u ? unitCode(u) : '—');
 
-  const save = async () => {
+  const save = async (addAnother = false) => {
     if (!building.trim() || !floor.trim() || !unitNo.trim()) {
       toast(t('buildingFloorUnitReq'), 'error');
       return;
@@ -59,7 +85,15 @@ export function UnitForm({ editing, onClose, onSaved }: { editing: Unit | 'new' 
       return;
     }
 
+    let linkedOwnerId: string | undefined;
+    try {
+      linkedOwnerId = await ensureOwner({ ownerId, name: owner, phone: ownerPhone, email: ownerEmail });
+    } catch (e) {
+      toast('Owner save failed: ' + (e as Error).message, 'error');
+      return;
+    }
     const data: Record<string, unknown> = {
+      ...(linkedOwnerId ? { ownerId: linkedOwnerId } : {}),
       code: finalCode,
       name: finalCode, // keep legacy views in sync with the code
       governorate: gov.trim(),
@@ -94,6 +128,14 @@ export function UnitForm({ editing, onClose, onSaved }: { editing: Unit | 'new' 
         toast(t('unitSaved'), 'success');
       }
       onSaved();
+      if (addAnother && !u) {
+        // keep the address block and the owner — only the unit itself changes
+        setOwnerId(linkedOwnerId);
+        setFloor('');
+        setUnitNo('');
+        setNotes('');
+        return;
+      }
       onClose();
     } catch (e) {
       toast('Save failed: ' + (e as Error).message, 'error');
@@ -102,10 +144,15 @@ export function UnitForm({ editing, onClose, onSaved }: { editing: Unit | 'new' 
 
   const remove = async () => {
     if (!u) return;
+    const st = useDataStore.getState();
+    if (st.reservations.some((r) => r.unitId === u.id) || st.contracts.some((c) => c.unitId === u.id) || st.agreements.some((a) => a.unitId === u.id)) {
+      toast(t('unitHasHistory'), 'error');
+      return;
+    }
     const ok = await confirmDialog(t('deleteUnitQ'), true);
     if (!ok) return;
     try {
-      await fsDelete('units', u.id);
+      await deleteAudited('units', u, unitCode(u));
       toast(t('unitDeleted'), 'success');
       onClose();
       onSaved();
@@ -130,7 +177,12 @@ export function UnitForm({ editing, onClose, onSaved }: { editing: Unit | 'new' 
           <Button variant="secondary" size="sm" onClick={onClose}>
             {t('cancel')}
           </Button>
-          <Button variant="primary" size="sm" onClick={save}>
+          {!u && (
+            <Button variant="secondary" size="sm" onClick={() => save(true)}>
+              {t('saveAddAnother')}
+            </Button>
+          )}
+          <Button variant="primary" size="sm" onClick={() => save(false)}>
             {u ? t('saveUpdate') : t('save')}
           </Button>
         </>
@@ -180,9 +232,27 @@ export function UnitForm({ editing, onClose, onSaved }: { editing: Unit | 'new' 
       <Divider />
 
       <div className="text-[12px] font-bold text-ink2 mb-2">{t('owner')}</div>
+      <Field label={t('pickExistingOwner')}>
+        <Combobox
+          value=""
+          items={ownerItems}
+          placeholder={`${t('ownerName')} / ${t('phone')} / ${t('unitCode')}`}
+          filter={(it, q) => {
+            const o = directory.find((x) => x.key === it.key);
+            return !!o && ownerMatches(o, q);
+          }}
+          onPick={pickOwner}
+        />
+      </Field>
       <FormRow>
         <Field label={t('ownerName')}>
-          <Input value={owner} onChange={(e) => setOwner(e.target.value)} />
+          <Input
+            value={owner}
+            onChange={(e) => {
+              setOwner(e.target.value);
+              if (e.target.value !== pickedName) setOwnerId(undefined); // typed a different name → resolve again on save
+            }}
+          />
         </Field>
         <Field label={t('ownerPhone')}>
           <Input type="tel" dir="ltr" value={ownerPhone} onChange={(e) => setOwnerPhone(e.target.value)} placeholder="+20 …" />

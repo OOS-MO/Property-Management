@@ -36,6 +36,7 @@ export function Combobox({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState<string | null>(null); // null = untouched
+  const [active, setActive] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
@@ -61,6 +62,7 @@ export function Combobox({
         autoComplete="off"
         onChange={(e) => {
           setQuery(e.target.value);
+          setActive(0);
           setOpen(true);
           onQuery?.(e.target.value);
         }}
@@ -70,6 +72,19 @@ export function Combobox({
         }}
         onKeyDown={(e) => {
           if (e.key === 'Escape') setOpen(false);
+          else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setOpen(true);
+            setActive((a) => Math.min(a + 1, Math.max(shown.length - 1, 0)));
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setActive((a) => Math.max(a - 1, 0));
+          } else if (e.key === 'Enter' && open && shown[active]) {
+            e.preventDefault();
+            onPick(shown[active].key);
+            setQuery(null);
+            setOpen(false);
+          }
         }}
         className={`w-full h-10 px-3 bg-surface text-ink text-[13.5px] border border-line2 rounded-lg outline-none transition-colors focus:border-accent placeholder:text-ink3 ${inputClassName}`}
       />
@@ -79,16 +94,17 @@ export function Combobox({
           {shown.length === 0 ? (
             <div className="px-3 py-3 text-[12.5px] text-ink3">—</div>
           ) : (
-            shown.map((it) => (
+            shown.map((it, idx) => (
               <button
                 key={it.key}
                 type="button"
+                ref={idx === active ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
                 onClick={() => {
                   onPick(it.key);
                   setQuery(null);
                   setOpen(false);
                 }}
-                className="w-full text-start px-3 py-2.5 hover:bg-surface2 border-b border-line last:border-b-0 transition-colors"
+                className={`w-full text-start px-3 py-2.5 hover:bg-surface2 border-b border-line last:border-b-0 transition-colors ${idx === active ? 'bg-surface2' : ''}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">

@@ -21,8 +21,11 @@ function isoOf(y: number, m: number, day: number): string {
 
 /** the `day`-th of month (y, m) clamped to the last day of that month */
 function clampedISO(y: number, m: number, day: number): string {
-  const dim = new Date(y, m + 1, 0).getDate();
-  return isoOf(y, m, Math.min(day, dim));
+  const first = new Date(y, m, 1); // normalises month overflow (m = 12 → January of y+1)
+  const yy = first.getFullYear();
+  const mm = first.getMonth();
+  const dim = new Date(yy, mm + 1, 0).getDate();
+  return isoOf(yy, mm, Math.min(day, dim));
 }
 
 export function generateSchedule(contract: Partial<Contract>, postedAt?: string): Installment[] {
@@ -34,7 +37,7 @@ export function generateSchedule(contract: Partial<Contract>, postedAt?: string)
       const y = d.getFullYear();
       const m = d.getMonth();
       const startDay = d.getDate();
-      const explicit = Math.min(28, Math.max(0, Number(contract.paymentDay || 0)));
+      const explicit = Math.min(31, Math.max(0, Number(contract.paymentDay || 0)));
       const anchorDay = explicit || startDay;
       // explicit day earlier than the start day → first due date is next month
       const firstOffset = explicit && startDay > explicit ? 1 : 0;
@@ -173,17 +176,37 @@ function clauseAutoTextParts(cl: Clause, ctx: ClauseContext, lang: 'ar' | 'en'):
         lang === 'ar'
           ? 'أولًا: الشركة ممثلة بإدارة الأملاك — ثانيًا: المستأجر ' + ctx.tenant
           : 'First: The Company (Property Management Office). Second: The Tenant ' + ctx.tenant
-      ) + (ctx.tenant ? ` (${ctx.phone})` : '');
+      ) + (ctx.tenant && ctx.phone ? ` (${ctx.phone})` : '');
     case 'unit':
       return (lang === 'ar' ? 'الوحدة المؤجرة: ' : 'The rented unit: ') + (ctx.unit ? unitAddress(ctx.unit) : '') + ' — [' + (ctx.unit ? unitCode(ctx.unit) : '') + ']';
     case 'duration':
       return (lang === 'ar' ? 'مدة العقد من ' : 'Contract duration from ') + ctx.dateFrom + ' ' + (lang === 'ar' ? 'إلى' : 'to') + ' ' + ctx.dateTo;
-    case 'rent':
-      return (lang === 'ar' ? 'قيمة الإيجار: ' : 'Rent amount: ') + money(ctx.amount) + (ctx.type === 'long' ? (lang === 'ar' ? ' شهريًا' : ' per month') : '');
+    case 'rent': {
+      const sched = ctx.type === 'long' ? generateSchedule({ type: 'long', rent: ctx.amount, dateFrom: ctx.dateFrom, dateTo: ctx.dateTo, paymentDay: ctx.paymentDay }) : [];
+      const total = sched.length ? ctx.amount * sched.length : ctx.amount;
+      const tail = sched.length
+        ? lang === 'ar'
+          ? ` — ${sched.length} دفعة، الإجمالي ${money(total)}`
+          : ` — ${sched.length} installments, total ${money(total)}`
+        : '';
+      return (lang === 'ar' ? 'قيمة الإيجار: ' : 'Rent amount: ') + money(ctx.amount) + (ctx.type === 'long' ? (lang === 'ar' ? ' شهريًا' : ' per month') : '') + tail;
+    }
     case 'deposit':
       return (lang === 'ar' ? 'مبلغ التأمين: ' : 'Security deposit: ') + money(ctx.deposit) + ' — ' + (lang === 'ar' ? 'يُحتفظ به ولا يُعد دخلًا' : 'held as liability, not income');
-    case 'payment_day':
-      return (lang === 'ar' ? 'يوم السداد الشهري: اليوم ' : 'Monthly payment day: day ') + ctx.paymentDay + (lang === 'ar' ? ' من كل شهر' : ' of each month');
+    case 'payment_day': {
+      if (ctx.type !== 'long') return lang === 'ar' ? 'يُسدَّد كامل المبلغ عند الوصول.' : 'The full amount is due on arrival.';
+      const startDay = ctx.dateFrom ? Number(ctx.dateFrom.slice(8, 10)) : 0;
+      const explicit = Number(ctx.paymentDay || 0);
+      const day = explicit || startDay;
+      const first = generateSchedule({ type: 'long', rent: 1, dateFrom: ctx.dateFrom, dateTo: ctx.dateTo, paymentDay: explicit })[0]?.dueDate;
+      const ar = explicit
+        ? `يوم السداد الشهري: اليوم ${day} من كل شهر (وفي الشهور الأقصر يُستحق في آخر يوم منه)`
+        : `يوم السداد الشهري: يوم بدء العقد (اليوم ${day}) من كل شهر (وفي الشهور الأقصر يُستحق في آخر يوم منه)`;
+      const en = explicit
+        ? `Monthly payment day: day ${day} of each month (in shorter months, the last day of the month)`
+        : `Monthly payment day: the contract start day (day ${day}) of each month (in shorter months, the last day of the month)`;
+      return lang === 'ar' ? ar + (first ? `. أول دفعة بتاريخ ${first}` : '') : en + (first ? `. First installment due ${first}` : '');
+    }
     default:
       return cl.text || '';
   }
@@ -241,5 +264,5 @@ export function commissionForPayment(
   agreements?: OwnerAgreement[],
 ): number {
   if (!unit && !contract && !p.contractId) return 0;
-  return Number(p.amount || 0) * (commissionPctFor(p, unit, contract, agreements) / 100);
+  return Math.round(Number(p.amount || 0) * commissionPctFor(p, unit, contract, agreements)) / 100; // rounded to the piastre
 }

@@ -81,7 +81,7 @@ const EG_BILINGUAL: typeof DEFAULT_CLAUSES = [
   },
   {
     title: 'Renewal & Early Termination / التجديد والإنهاء المبكر', autoKey: '', locked: false, required: true, order: 12,
-    text: AR('يُجدَّد العقد لمدة مماثلة وبنفس القيمة ما لم يُخطئ أحد الطرفين الآخر كتابةً قبل [30/60] يومًا من انتهائه. وفي حال الإنهاء المبكر يلتزم المستأجر بإخطار كتابي قبل [__] يومًا ويجوز خصم ما يستحق من التأمين.')
+    text: AR('يُجدَّد العقد لمدة مماثلة وبنفس القيمة ما لم يُخطِر أحد الطرفين الآخر كتابةً قبل [30/60] يومًا من انتهائه. وفي حال الإنهاء المبكر يلتزم المستأجر بإخطار كتابي قبل [__] يومًا ويجوز خصم ما يستحق من التأمين.')
       + '\n' + 'The lease renews automatically for an identical period and rent unless either party notifies the other in writing [30/60] days before expiry. On early termination, the tenant must give [__] days written notice, and any amounts due may be deducted from the security deposit.',
     templateSet: 'eg_ar_en',
   },

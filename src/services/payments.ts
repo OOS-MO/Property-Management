@@ -43,6 +43,9 @@ export interface PaymentDraft {
   ownerName?: string;
   /** expense payer — Owner / Tenant / Office (chosen per expense in Record Expense) */
   payer?: 'owner' | 'tenant' | 'office' | '';
+  /** withholding tax (tax deducted at source by the payer on rent) */
+  withholdingRate?: number;
+  withholdingAmount?: number;
 }
 
 export class PaymentValidationError extends Error {
@@ -96,7 +99,7 @@ export async function createPayment(draft: PaymentDraft, user: AuthUser | null):
     if (draft.category !== DEPOSIT_TRANSFER_CAT) {
       // RULE: no payout before collection
       const store = useDataStore.getState();
-      const dir = buildOwnerDirectory(store.agreements, store.units);
+      const dir = buildOwnerDirectory(store.agreements, store.units, store.owners);
       const rec = dir.find((o) => o.names.includes(ownerName) || (unit && o.unitIds.includes(unit.id)));
       const ownerUnitIds = rec
         ? rec.unitIds
@@ -151,6 +154,8 @@ export async function createPayment(draft: PaymentDraft, user: AuthUser | null):
     createdBy: user ? user.name || user.username || 'unknown' : 'unknown',
     createdByUid: user ? user.id : null,
     createdAt: serverTimestamp(),
+    withholdingRate: draft.withholdingRate || 0,
+    withholdingAmount: draft.withholdingAmount || 0,
   };
   if (needsApproval) {
     data.needsApproval = true;
@@ -229,6 +234,8 @@ export async function updatePayment(id: string, draft: PaymentDraft, user: AuthU
     payer: draft.type === 'expense' ? draft.payer || '' : '',
     updatedBy: user ? user.name || user.username || 'unknown' : 'unknown',
     updatedAt: new Date().toISOString(),
+    withholdingRate: draft.withholdingRate || 0,
+    withholdingAmount: draft.withholdingAmount || 0,
   };
   if (isLocalMode) setLocalDocument('payments', id, patch);
   else await setDoc(doc(db, NS + '_payments', id), { ...patch, updatedAt: serverTimestamp() }, { merge: true });

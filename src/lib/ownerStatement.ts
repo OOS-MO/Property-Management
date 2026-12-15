@@ -1,4 +1,4 @@
-import type { ExpenseCategory, OwnerAgreement, Payment, Unit } from '../types/models';
+import type { Client, ExpenseCategory, OwnerAgreement, Payment, Reservation, Unit } from '../types/models';
 import { unitCode } from './codes';
 import type { Contract } from '../types/models';
 import { commissionForPayment, commissionPctFor } from './schedule';
@@ -25,6 +25,9 @@ export interface StatementMovementRow {
   type: string;
   unit: string;
   method: string;
+  /** what kind of movement it is (Rent, Commission 10%, expense category, payout…) */
+  movement: string;
+  /** free description: notes + the linked reservation / contract reference */
   desc: string;
   dr: number;
   cr: number;
@@ -49,6 +52,9 @@ export interface BuildOwnerStatementParams {
   agreements: OwnerAgreement[];
   /** contracts (optional) — lets a contract-level commission % override the agreement/unit rate */
   contracts?: Contract[];
+  /** reservations + clients (optional) — used to show the linked guest / stay in Description */
+  reservations?: Reservation[];
+  clients?: Client[];
   expenseCategories: ExpenseCategory[];
   /** unit ids in scope — empty array means "no units" */
   unitIds: string[];
@@ -59,12 +65,26 @@ export interface BuildOwnerStatementParams {
 }
 
 export function buildOwnerStatement(p: BuildOwnerStatementParams): { rows: StatementMovementRow[]; totals: OwnerStatementTotals } {
-  const { payments, units, agreements, contracts = [], expenseCategories, unitIds, from, to, lang, t } = p;
+  const { payments, units, agreements, contracts = [], reservations = [], clients = [], expenseCategories, unitIds, from, to, lang, t } = p;
   const ids = new Set(unitIds);
+
+  /** linked reservation / contract reference shown in the Description column */
+  const linkRef = (pay: Payment): string => {
+    const parts: string[] = [];
+    const res = pay.reservationId ? reservations.find((r) => r.id === pay.reservationId) : undefined;
+    if (res) {
+      const guest = clients.find((c) => c.id === res.clientId)?.name || '';
+      parts.push([guest, `${res.checkIn} → ${res.checkOut}`].filter(Boolean).join(' · '));
+    }
+    const con = pay.contractId ? contracts.find((c) => c.id === pay.contractId) : undefined;
+    if (con) parts.push([con.contractNo, con.tenantName].filter(Boolean).join(' · '));
+    return parts.join(' | ');
+  };
+  const descOf = (pay: Payment, fallback = ''): string => [pay.notes, linkRef(pay)].filter(Boolean).join(' — ') || fallback;
 
   const movs: {
     date: string; receipt: string; type: 'Income' | 'Commission' | 'Expense' | 'Transfer' | 'KeyHolderFee';
-    unit: string; method: string; desc: string; dr: number; cr: number; sortKey: string;
+    unit: string; method: string; movement: string; desc: string; dr: number; cr: number; sortKey: string;
   }[] = [];
 
   payments.forEach((pay) => {
@@ -81,10 +101,19 @@ export function buildOwnerStatement(p: BuildOwnerStatementParams): { rows: State
 
     if (pay.type === 'income') {
       const cat = pay.category || 'Rent';
-      if (cat === 'Commission' || cat === 'Key Holder Fee') return; // office service income
+      if (cat === 'Commission') return; // office service income
+      if (cat === 'Key Holder Fee') {
+        // the owner paid a key-holder fee in cash → CR against the DR charges
+        movs.push({
+          date: pay.date, receipt: pay.receiptNo || '', type: 'KeyHolderFee', unit: code, method: pay.method || '',
+          movement: t('keyHolderFeeCharged') + ' ✓', desc: descOf(pay), dr: 0, cr: Number(pay.amount || 0),
+          sortKey: pay.date + '_5_' + (pay.receiptNo || ''),
+        });
+        return;
+      }
       movs.push({
         date: pay.date, receipt: pay.receiptNo || '', type: 'Income', unit: code, method: pay.method || '',
-        desc: pay.notes || catLabel(cat, t), dr: 0, cr: Number(pay.amount || 0),
+        movement: catLabel(cat, t), desc: descOf(pay), dr: 0, cr: Number(pay.amount || 0),
         sortKey: pay.date + '_1_' + (pay.receiptNo || ''),
       });
       const con = pay.contractId ? contracts.find((x) => x.id === pay.contractId) : undefined;
@@ -92,7 +121,7 @@ export function buildOwnerStatement(p: BuildOwnerStatementParams): { rows: State
       if (comm > 0) {
         movs.push({
           date: pay.date, receipt: pay.receiptNo || '', type: 'Commission', unit: code, method: pay.method || '',
-          desc: `${t('commissionI')} (${commissionPctFor(pay, u, con, agreements).toFixed(1)}%)`, dr: comm, cr: 0,
+          movement: `${t('commissionI')} (${commissionPctFor(pay, u, con, agreements).toFixed(1)}%)`, desc: linkRef(pay), dr: comm, cr: 0,
           sortKey: pay.date + '_2_' + (pay.receiptNo || ''),
         });
       }
@@ -101,14 +130,14 @@ export function buildOwnerStatement(p: BuildOwnerStatementParams): { rows: State
       if (pay.payer && pay.payer !== 'owner') return;
       movs.push({
         date: pay.date, receipt: pay.receiptNo || '', type: 'Expense', unit: code, method: pay.method || '',
-        desc: pay.notes || expenseCategoryName(pay, expenseCategories, lang), dr: Number(pay.amount || 0), cr: 0,
+        movement: expenseCategoryName(pay, expenseCategories, lang), desc: descOf(pay), dr: Number(pay.amount || 0), cr: 0,
         sortKey: pay.date + '_3_' + (pay.receiptNo || ''),
       });
     } else if (pay.type === 'owner_share') {
       if (pay.category === 'Deposit') return; // deposit custody transfer — not a payout
       movs.push({
         date: pay.date, receipt: pay.receiptNo || '', type: 'Transfer', unit: code, method: pay.method || '',
-        desc: pay.notes || catLabel(pay.category || 'Payout to Owner', t), dr: Number(pay.amount || 0), cr: 0,
+        movement: catLabel(pay.category || 'Payout to Owner', t), desc: descOf(pay), dr: Number(pay.amount || 0), cr: 0,
         sortKey: pay.date + '_4_' + (pay.receiptNo || ''),
       });
     }
@@ -116,7 +145,7 @@ export function buildOwnerStatement(p: BuildOwnerStatementParams): { rows: State
 
   // Key Holder Fee — office income for key-holder agreements, posted as an
   // owner-borne management fee (DR) referenced to the agreement + unit
-  keyHolderFeeCharges(agreements, units, unitIds).forEach((c) => {
+  keyHolderFeeCharges(agreements, units, unitIds, to || undefined).forEach((c) => {
     if (from && c.date && c.date < from) return;
     if (to && c.date && c.date > to) return;
     movs.push({
@@ -125,7 +154,8 @@ export function buildOwnerStatement(p: BuildOwnerStatementParams): { rows: State
       type: 'KeyHolderFee',
       unit: c.unitCode,
       method: '',
-      desc: `${t('keyHolderFeeCharged')} · ${c.unitCode} · ${c.agreementNo}`,
+      movement: t('keyHolderFeeCharged'),
+      desc: `${c.unitCode} · ${c.agreementNo}`,
       dr: c.amount,
       cr: 0,
       sortKey: (c.date || '') + '_5_' + c.agreementId,
@@ -153,6 +183,7 @@ export function buildOwnerStatement(p: BuildOwnerStatementParams): { rows: State
                 : t('expense'),
       unit: m.unit,
       method: m.method,
+      movement: m.movement,
       desc: m.desc,
       dr: m.dr,
       cr: m.cr,

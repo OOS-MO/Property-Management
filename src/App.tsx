@@ -22,6 +22,7 @@ import { DashboardPage } from './modules/dashboard/DashboardPage';
 import { ClientsPage } from './modules/clients/ClientsPage';
 import { TimelinePage } from './modules/grid/TimelinePage';
 import { AgingPage } from './modules/aging/AgingPage';
+import './services/audit'; // registers the automatic audit-trail hook
 import { ReportsPage } from './modules/reports/ReportsPage';
 import { OwnerPortalPage } from './modules/portal/OwnerPortalPage';
 import { portalTokenFromHash } from './lib/portal';

@@ -9,9 +9,12 @@ import {
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db, isLocalMode, NS } from '../firebase/client';
 import { addLocalDocument, hashLocalPassword, readLocalCollection, readLocalValue, writeLocalValue } from '../lib/localDatabase';
-import type { PermKey, User } from '../types/models';
+import type { PermKey, User, ReportKey } from '../types/models';
+import { auditAuth } from '../services/audit';
 
-export const APP_FALLBACK_PASSWORD = 'admin123';
+/** Local mode: demo admin password. Cloud mode: one-time bootstrap password taken from
+ *  VITE_BOOTSTRAP_PASSWORD (set it in .env, change the admin password right after first login). */
+export const APP_FALLBACK_PASSWORD: string = isLocalMode ? 'admin123' : String(import.meta.env.VITE_BOOTSTRAP_PASSWORD || '');
 
 function usernameToEmail(u: string): string {
   return u.includes('@') ? u : `${u}@oosrental.local`;
@@ -30,6 +33,7 @@ interface AuthState {
   refreshProfile: () => Promise<void>;
   bootstrap: () => () => void; // call once on app mount
   hasPerm: (page: PermKey | string) => boolean;
+  hasReportPerm: (key: ReportKey | string) => boolean;
 }
 
 async function loadProfile(uid: string): Promise<AuthUser | null> {
@@ -55,6 +59,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const profile = { ...account, id: account.id } as AuthUser;
       writeLocalValue('session', account.id);
       set({ currentUser: profile, statusText: 'localReady' });
+      void auditAuth('login', profile);
       return;
     }
 
@@ -68,7 +73,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const notFound =
         code.includes('user-not-found') || code.includes('invalid-credential') || code.includes('invalid-login-credentials');
       // Bootstrap: first-time admin login (admin / admin123)
-      if (username === 'admin' && password === APP_FALLBACK_PASSWORD && notFound) {
+      if (APP_FALLBACK_PASSWORD && username === 'admin' && password === APP_FALLBACK_PASSWORD && notFound) {
         try {
           cred = await createUserWithEmailAndPassword(auth, email, password);
         } catch (e2) {
@@ -106,9 +111,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       throw new Error('profileNotFound');
     }
     set({ currentUser: profile, statusText: 'signedIn' });
+    void auditAuth('login', profile);
   },
 
   logout: async () => {
+    await auditAuth('logout', get().currentUser);
     if (isLocalMode) {
       writeLocalValue('session', '');
       set({ currentUser: null, statusText: 'localReady' });
@@ -182,6 +189,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (!cur) return false;
     if (cur.role === 'oos') return true;
     return !!(cur.permissions && cur.permissions[page]);
+  },
+
+  hasReportPerm: (key) => {
+    const cur = get().currentUser;
+    if (!cur) return false;
+    if (cur.role === 'oos') return true;
+    const perms = cur.permissions || {};
+    if (!perms.reports) return false;
+    // legacy users (no report-level keys saved yet) keep every report
+    const hasAny = Object.keys(perms).some((k) => k.startsWith('rpt_'));
+    return hasAny ? !!perms[key] : true;
   },
 }));
 
