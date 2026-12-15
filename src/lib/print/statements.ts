@@ -19,6 +19,8 @@ export interface StatementMovement {
   type: string; // badge label
   unit: string;
   method: string;
+  /** owner statement: kind of movement (shown in its own column next to Description) */
+  movement?: string;
   desc: string;
   dr: number; // DEBIT amount (tenant charge / owner payout / deduction)
   cr: number; // CREDIT amount (tenant payment / owner credit)
@@ -33,6 +35,8 @@ function legendBox(text: string): string {
 }
 
 function movementTable(rows: StatementMovement[]): string {
+  const split = rows.some((r) => r.movement !== undefined);
+  const cols = split ? 10 : 9;
   return `<table class="list">
     <thead><tr>
       <th>${esc(tb('postingDate'))}</th>
@@ -40,20 +44,20 @@ function movementTable(rows: StatementMovement[]): string {
       <th>${esc(tb('receiptN'))}</th>
       <th>${esc(tb('type'))}</th>
       <th>${esc(tb('unit'))}</th>
-      <th>${esc(tb('transferMovement'))}</th>
+      ${split ? `<th>${esc(tb('movement'))}</th><th>${esc(tb('description'))}</th>` : `<th>${esc(tb('transferMovement'))}</th>`}
       <th class="text-right">${esc(t('drL'))}</th>
       <th class="text-right">${esc(t('crL'))}</th>
       <th class="text-right">${esc(tb('balanceRunning'))}</th>
     </tr></thead>
     <tbody>
-      ${rows.length === 0 ? '<tr><td colspan="9" class="text-center">—</td></tr>' : rows.map((m) => `
+      ${rows.length === 0 ? '<tr><td colspan="' + cols + '" class="text-center">—</td></tr>' : rows.map((m) => `
         <tr>
           <td>${fmtDate(m.date)}</td>
           <td>${m.dueDate ? fmtDate(m.dueDate) : '—'}</td>
           <td>${esc(m.receipt || '—')}</td>
           <td>${esc(m.type)}</td>
           <td class="unit-code">${esc(m.unit)}</td>
-          <td>${esc(m.desc)}</td>
+          ${split ? `<td>${esc(m.movement || '')}</td><td>${esc(m.desc)}</td>` : `<td>${esc(m.desc)}</td>`}
           <td class="text-right dr">${m.dr > 0 ? fmtMoney(m.dr) : '—'}</td>
           <td class="text-right cr">${m.cr > 0 ? fmtMoney(m.cr) : '—'}</td>
           <td class="text-right">${m.balance === null ? '—' : `${fmtMoney(m.balance)} <span class="dc-flag ${m.balanceSide === 'CR' ? 'cr' : 'dr'}">${m.balanceSide || ''}</span>`}</td>
@@ -172,6 +176,8 @@ export function printOwnerPortal(bundle: {
   }[];
   statement: { rows: StatementMovement[]; totals: { netBalance: number; totalIncome: number; totalExpense: number; commission: number; keyHolderFees?: number } };
   maskNames: boolean;
+  /** false = the owner chose to hide the occupancy schedule */
+  showOccupancy?: boolean;
   asOf: string;
 }): void {
   const s = useSettingsStore.getState().settings as Record<string, unknown>;
@@ -196,7 +202,7 @@ export function printOwnerPortal(bundle: {
   const body = `
     ${docHeader('OWNER PORTAL', 'بوابة المالك', `${esc(bundle.agreementNo)} · ${esc(t('portalReadonly'))}`, s)}
     ${statementBar(tb('owner'), bundle.ownerName, bundle.units.map((u) => u.code).join(', '), `${t('portalBalanceAsOf')} ${fmtDate(bundle.asOf)}${bundle.maskNames ? ' · ' + esc(t('portalMaskNames')) : ''}`)}
-    <div class="card-title">${esc(t('portalOccupancy'))} (${bundle.stays.length})</div>
+    ${bundle.showOccupancy === false ? '' : `<div class="card-title">${esc(t('portalOccupancy'))} (${bundle.stays.length})</div>
     <table class="list">
       <thead><tr>
         <th>${esc(tb('unit'))}</th><th>${esc(t('occupant'))}</th><th>${esc(t('checkInOut'))}</th>
@@ -205,7 +211,7 @@ export function printOwnerPortal(bundle: {
         <th class="text-right">${esc(t('balance'))}</th><th>${esc(t('filterPayStatusL'))}</th>
       </tr></thead>
       <tbody>${stayRows || `<tr><td colspan="10" class="text-center">—</td></tr>`}</tbody>
-    </table>
+    </table>`}
     <div class="card-title">${esc(t('portalOwnerStmt'))}</div>
     ${legendBox(t('ownerLegend'))}
     ${movementTable(bundle.statement.rows)}

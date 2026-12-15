@@ -3,6 +3,7 @@ import { daysBetween, monthKey } from './format';
 import { unitCode } from './codes';
 import { markSchedulePaid, scheduleTotal } from './schedule';
 import { commissionForPayment } from './schedule';
+import { keyHolderFeeCharges } from './stays';
 
 /* ============================================================
    ANALYTICS — single source of truth for Dashboard, Reports,
@@ -31,12 +32,16 @@ export function monthStartISO(iso: string): string {
   return iso.slice(0, 7) + '-01';
 }
 
+function localISO(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export function presetRange(kind: RangePreset, today: string): Period {
   if (kind === 'month') return { from: monthStartISO(today), to: today };
   if (kind === '90') {
     const d = new Date(today + 'T00:00:00');
     d.setDate(d.getDate() - 89);
-    return { from: d.toISOString().slice(0, 10), to: today };
+    return { from: localISO(d), to: today };
   }
   if (kind === 'year') return { from: today.slice(0, 4) + '-01-01', to: today };
   return { from: '', to: today };
@@ -256,7 +261,9 @@ export interface DashboardFigures {
   netProfit: number;
   accrued: number;
   outstanding: number;
-  cashBalance: number; // as of `to`, incl. deposits held
+  cashBalance: number; // as of `to`, incl. deposits held, net of withholding tax
+  /** tax withheld by payers — a tax credit (asset) until offset */
+  withholdingCredit: number;
   depositsHeld: number; // as of `to`
   activeContracts: number;
 }
@@ -321,16 +328,18 @@ export function figures(
   let cashIn = 0;
   let cashOut = 0;
   let depositsHeld = 0;
+  let withholdingCredit = 0;
   payments.forEach((pay) => {
+    const amt = Number(pay.amount || 0);
+    // deposit liability = received − refunded − applied − handed to the owner
+    if (isDeposit(pay)) depositsHeld += amt;
+    else if (isDepositSettlement(pay) || isDepositTransfer(pay)) depositsHeld -= amt;
     // "Adjustment — No Cash" entries (e.g. deposit applied to damages) never move cash
     if (isNonCashAdjustment(pay)) return;
-    const amt = Number(pay.amount || 0);
     if (pay.type === 'income') {
-      cashIn += amt;
-      if (isDeposit(pay)) depositsHeld += amt;
-    } else {
-      cashOut += amt;
-    }
+      cashIn += amt - Number(pay.withholdingAmount || 0); // cash received is net of tax withheld
+      withholdingCredit += Number(pay.withholdingAmount || 0);
+    } else cashOut += amt;
   });
 
   const activeContracts = contracts.filter((c) => c.status === 'active').length;
@@ -346,6 +355,7 @@ export function figures(
     accrued,
     outstanding,
     cashBalance: cashIn - cashOut,
+    withholdingCredit,
     depositsHeld,
     activeContracts,
   };
@@ -354,7 +364,9 @@ export function figures(
 /* ---------------- office account figures (Reports tab) ---------------- */
 
 /** income categories that are the OFFICE's own revenue (not owner pass-through) */
-const OFFICE_INCOME_CATS = ['Commission', 'Key Holder Fee', 'Cleaning Fee', 'Other'];
+// 'Key Holder Fee' receipts are NOT revenue: the monthly fee accrues as revenue and
+// the receipt only settles it (see keyHolderFeeCharges)
+const OFFICE_INCOME_CATS = ['Commission', 'Cleaning Fee', 'Other'];
 
 export function isOfficeIncomeCat(cat: string): boolean {
   return OFFICE_INCOME_CATS.includes(cat);
@@ -365,12 +377,14 @@ export interface OfficeFigures {
   commissionOnRent: number;
   /** explicit Commission receipts */
   commissionReceipts: number;
-  /** office fee income (Key Holder, Cleaning, Other) */
+  /** office fee income (Cleaning, Other) */
   feeIncome: number;
-  /** Key Holder Fee receipts included in feeIncome (office income) */
+  /** Key Holder Fee receipts (cash collected from owners — settles the accrued fee) */
   keyHolderFeesCollected: number;
   /** Key Holder Fees configured on active key-holder agreements (accrued memo) */
   keyHolderFeesAccrued: number;
+  /** monthly key-holder fees accrued in the period (part of office revenue) */
+  keyHolderFeeIncome: number;
   officeRevenue: number;
   /** expenses charged to the Office account (payer = office) */
   officeExpenses: number;
@@ -406,7 +420,7 @@ export function officeFigures(
     const amt = Number(pay.amount || 0);
     if (pay.type === 'income') {
       if (isDeposit(pay)) {
-        if (inPeriod(pay.date, p)) depositsHeld += amt;
+        if (!p.to || pay.date <= p.to) depositsHeld += amt;
         return;
       }
       if (!inPeriod(pay.date, p)) return;
@@ -418,29 +432,41 @@ export function officeFigures(
         commissionOnRent += commissionForPayment(pay, unit, con);
       } else if (cat === 'Commission') {
         commissionReceipts += amt;
+      } else if (cat === 'Key Holder Fee') {
+        // cash paid by the owner SETTLES the monthly fee (revenue is the accrual below)
+        keyHolderFeesCollected += amt;
       } else {
         feeIncome += amt;
-        if (cat === 'Key Holder Fee') keyHolderFeesCollected += amt;
       }
     } else if (pay.type === 'expense') {
+      if (isDepositSettlement(pay)) {
+        if (!p.to || pay.date <= p.to) depositsHeld -= amt; // liability settlement
+        return;
+      }
       if (!inPeriod(pay.date, p)) return;
-      if (isDepositSettlement(pay)) return; // liability settlement
       if (pay.payer === 'office') officeExpenses += amt;
     } else if (pay.type === 'owner_share') {
+      if (isDepositTransfer(pay)) {
+        if (!p.to || pay.date <= p.to) depositsHeld -= amt;
+        return;
+      }
       if (!inPeriod(pay.date, p)) return;
-      if (!isDepositTransfer(pay)) ownerPayouts += amt;
+      ownerPayouts += amt;
     }
   });
 
-  const officeRevenue = commissionOnRent + commissionReceipts + feeIncome;
+  // fixed MONTHLY key-holder fee accrues as office revenue month by month
+  const keyHolderFeeIncome = keyHolderFeeCharges(agreements, units, undefined, p.to || undefined)
+    .filter((c) => c.date && inPeriod(c.date, p))
+    .reduce((a, c) => a + c.amount, 0);
+  const officeRevenue = commissionOnRent + commissionReceipts + feeIncome + keyHolderFeeIncome;
   return {
     commissionOnRent,
     commissionReceipts,
     feeIncome,
     keyHolderFeesCollected,
-    keyHolderFeesAccrued: agreements
-      .filter((a) => a.status === 'active' && a.managementType === 'key_holder')
-      .reduce((a, x) => a + Number(x.keyHolderFee || 0), 0),
+    keyHolderFeesAccrued: keyHolderFeeIncome,
+    keyHolderFeeIncome,
     officeRevenue,
     officeExpenses,
     ownerPayouts,
@@ -448,6 +474,37 @@ export function officeFigures(
     depositsHeld,
     officeNetProfit: officeRevenue - officeExpenses,
   };
+}
+
+
+/* ---------------- office share helpers ---------------- */
+
+/** the office's (commission) share of an amount tied to a unit/contract */
+export function officeShare(
+  amount: number,
+  unit: Unit | undefined,
+  contract: Contract | undefined,
+  date: string,
+  agreements?: OwnerAgreement[],
+): number {
+  if (!unit && !contract) return 0;
+  const fake = { amount, date, unitId: unit?.id || contract?.unitId || '', contractId: contract?.id, type: 'income', category: 'Rent' } as unknown as Payment;
+  return commissionForPayment(fake, unit, contract, agreements);
+}
+
+/** receivables that belong to the OFFICE: the commission slice of unpaid rent */
+export function officeReceivable(
+  aging: AgingEntry[],
+  units: Unit[],
+  contracts: Contract[],
+  agreements?: OwnerAgreement[],
+): number {
+  return aging.reduce((sum, e) => {
+    if (e.isFuture) return sum; // not billed yet — not a receivable
+    const unit = units.find((u) => u.id === e.unitId);
+    const con = e.contractId ? contracts.find((c) => c.id === e.contractId) : undefined;
+    return sum + officeShare(e.amount, unit, con, e.dueDate, agreements);
+  }, 0);
 }
 
 /* ---------------- charts ---------------- */
@@ -460,29 +517,43 @@ export interface TrendPoint {
   expenses: number;
 }
 
-export function cashTrend(contracts: Contract[], reservations: Reservation[], payments: Payment[], to: string, months = 6): TrendPoint[] {
+export function cashTrend(contracts: Contract[], reservations: Reservation[], payments: Payment[], to: string, months = 6, units: Unit[] = [], agreements: OwnerAgreement[] = []): TrendPoint[] {
   const out: TrendPoint[] = [];
   for (let i = months - 1; i >= 0; i--) {
     const d = new Date(to + 'T00:00:00');
     d.setDate(1);
     d.setMonth(d.getMonth() - i);
-    const key = d.toISOString().slice(0, 7);
+    const key = localISO(d).slice(0, 7);
     let accrued = 0;
     contracts.forEach((c) => {
       if (c.status === 'cancelled' || c.status === 'draft') return;
       (c.schedule || []).forEach((inst) => {
-        if (monthKey(inst.dueDate) === key) accrued += Number(inst.amount || 0);
+        if (monthKey(inst.dueDate) === key)
+          accrued += officeShare(Number(inst.amount || 0), units.find((u) => u.id === c.unitId), c, inst.dueDate);
       });
     });
     reservations.forEach((r) => {
-      if (r.status !== 'cancelled' && monthKey(r.checkIn) === key) accrued += Number(r.total || 0);
+      if (r.status !== 'cancelled' && monthKey(r.checkIn) === key)
+        accrued += officeShare(Number(r.total || 0), units.find((u) => u.id === r.unitId), undefined, r.checkIn);
     });
     let collected = 0;
     let expenses = 0;
+    // monthly key-holder fee accrues as office revenue
+    keyHolderFeeCharges(agreements, units, undefined, to).forEach((c) => {
+      if (c.date && monthKey(c.date) === key) {
+        accrued += c.amount;
+        collected += c.amount;
+      }
+    });
     payments.forEach((p) => {
       if (monthKey(p.date) !== key) return;
-      if (p.type === 'income' && !isDeposit(p)) collected += Number(p.amount || 0);
-      else if (p.type === 'expense' && !isDepositSettlement(p)) expenses += Number(p.amount || 0);
+      if (p.type === 'income' && !isDeposit(p)) {
+        const cat = p.category || 'Rent';
+        if (cat === 'Rent') {
+          const con = p.contractId ? contracts.find((c) => c.id === p.contractId) : undefined;
+          collected += commissionForPayment(p, p.unitId ? units.find((u) => u.id === p.unitId) : undefined, con);
+        } else if (isOfficeIncomeCat(cat)) collected += Number(p.amount || 0);
+      } else if (p.type === 'expense' && !isDepositSettlement(p) && p.payer === 'office') expenses += Number(p.amount || 0);
     });
     out.push({
       key,
@@ -514,38 +585,53 @@ export function unitPerformance(
   payments: Payment[],
   units: Unit[],
   p: Period,
+  agreements: OwnerAgreement[] = [],
 ): UnitPerformanceRow[] {
   const aging = buildAging(contracts, reservations, payments, units, [], p.to);
   return units
     .map((u) => {
       const cs = contracts.filter((c) => c.unitId === u.id);
+      // OFFICE view per unit: commission + office fees − office-paid expenses
       let accrued = 0;
       cs.forEach((c) => {
         if (c.status === 'cancelled' || c.status === 'draft') return;
         (c.schedule || []).forEach((inst) => {
-          if (inPeriod(inst.dueDate, p)) accrued += Number(inst.amount || 0);
+          if (inPeriod(inst.dueDate, p)) accrued += officeShare(Number(inst.amount || 0), u, c, inst.dueDate);
         });
       });
       reservations.forEach((r) => {
-        if (r.unitId === u.id && r.status !== 'cancelled' && inPeriod(r.checkIn, p)) accrued += Number(r.total || 0);
+        if (r.unitId === u.id && r.status !== 'cancelled' && inPeriod(r.checkIn, p)) accrued += officeShare(Number(r.total || 0), u, undefined, r.checkIn);
       });
 
       let collected = 0;
       let expenses = 0;
       let commission = 0;
+      keyHolderFeeCharges(agreements, units, [u.id], p.to || undefined).forEach((c) => {
+        if (c.date && inPeriod(c.date, p)) {
+          collected += c.amount;
+          accrued += c.amount;
+        }
+      });
       payments.forEach((pay) => {
         if (pay.unitId !== u.id || !inPeriod(pay.date, p)) return;
-        if (isRentIncome(pay)) {
-          collected += Number(pay.amount || 0);
-          const con = pay.contractId ? contracts.find((c) => c.id === pay.contractId) : undefined;
-          commission += commissionForPayment(pay, u, con);
-        } else if (pay.type === 'expense' && !isDepositSettlement(pay)) {
+        if (pay.type === 'income' && !isDeposit(pay)) {
+          const cat = pay.category || 'Rent';
+          if (cat === 'Rent') {
+            const con = pay.contractId ? contracts.find((c) => c.id === pay.contractId) : undefined;
+            const cm = commissionForPayment(pay, u, con);
+            commission += cm;
+            collected += cm;
+          } else if (isOfficeIncomeCat(cat)) {
+            collected += Number(pay.amount || 0);
+            if (cat === 'Commission') commission += Number(pay.amount || 0);
+          }
+        } else if (pay.type === 'expense' && !isDepositSettlement(pay) && pay.payer === 'office') {
           expenses += Number(pay.amount || 0);
         }
       });
 
-      const outstanding = aging.filter((e) => e.unitId === u.id).reduce((a, e) => a + e.amount, 0);
-      const profit = collected - expenses - commission;
+      const outstanding = officeReceivable(aging.filter((e) => e.unitId === u.id), units, contracts);
+      const profit = collected - expenses;
       return {
         unit: u,
         code: unitCode(u),
@@ -584,7 +670,7 @@ export function incomeByCategory(payments: Payment[], p: Period, label: (cat: st
 export function expensesByCategory(payments: Payment[], p: Period, label: (pay: Payment) => string): CategoryTotal[] {
   const m = new Map<string, { amount: number; count: number }>();
   payments.forEach((pay) => {
-    if (pay.type !== 'expense' || isDepositSettlement(pay) || !inPeriod(pay.date, p)) return;
+    if (pay.type !== 'expense' || isDepositSettlement(pay) || pay.payer !== 'office' || !inPeriod(pay.date, p)) return;
     const k = label(pay) || '—';
     const v = m.get(k) || { amount: 0, count: 0 };
     v.amount += Number(pay.amount || 0);
@@ -594,14 +680,25 @@ export function expensesByCategory(payments: Payment[], p: Period, label: (pay: 
   return [...m.entries()].map(([name, v]) => ({ name, amount: v.amount, count: v.count })).sort((a, b) => b.amount - a.amount);
 }
 
-export function collectionsByUnit(payments: Payment[], units: Unit[], p: Period, limit = 8): [string, number][] {
+/** office revenue (commission + fees) per unit */
+export function collectionsByUnit(payments: Payment[], units: Unit[], p: Period, limit = 8, contracts: Contract[] = [], agreements: OwnerAgreement[] = []): [string, number][] {
   const m = new Map<string, number>();
+  keyHolderFeeCharges(agreements, units, undefined, p.to || undefined).forEach((c) => {
+    if (c.date && inPeriod(c.date, p)) m.set(c.unitCode, (m.get(c.unitCode) || 0) + c.amount);
+  });
   payments.forEach((pay) => {
-    if (!isRentIncome(pay) || !inPeriod(pay.date, p)) return;
+    if (pay.type !== 'income' || isDeposit(pay) || !inPeriod(pay.date, p)) return;
     const u = pay.unitId ? units.find((x) => x.id === pay.unitId) : undefined;
     if (!u) return;
+    const cat = pay.category || 'Rent';
+    let amt = 0;
+    if (cat === 'Rent') {
+      const con = pay.contractId ? contracts.find((c) => c.id === pay.contractId) : undefined;
+      amt = commissionForPayment(pay, u, con);
+    } else if (isOfficeIncomeCat(cat)) amt = Number(pay.amount || 0);
+    if (!amt) return;
     const code = unitCode(u);
-    m.set(code, (m.get(code) || 0) + Number(pay.amount || 0));
+    m.set(code, (m.get(code) || 0) + amt);
   });
   return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit);
 }
@@ -701,11 +798,14 @@ export function ownerUnitNet(
   payments: Payment[],
   units: Unit[],
   contracts: Contract[],
-): { income: number; expenses: number; commission: number; transferred: number; net: number } {
+  agreements: OwnerAgreement[] = [],
+  asOf?: string,
+): { income: number; expenses: number; commission: number; transferred: number; keyHolderFees: number; net: number } {
   let income = 0;
   let expenses = 0;
   let commission = 0;
   let transferred = 0;
+  let keyHolderPaid = 0;
   const ids = new Set(ownerUnits);
   payments.forEach((pay) => {
     if (!pay.unitId || !ids.has(pay.unitId)) return;
@@ -714,7 +814,11 @@ export function ownerUnitNet(
     if (pay.type === 'income') {
       if (isDeposit(pay)) return;
       const cat = pay.category || 'Rent';
-      if (cat === 'Commission' || cat === 'Key Holder Fee') return; // office service income
+      if (cat === 'Commission') return; // office service income
+      if (cat === 'Key Holder Fee') {
+        keyHolderPaid += amt; // the owner paid a monthly fee in cash
+        return;
+      }
       income += amt;
       const u = units.find((x) => x.id === pay.unitId);
       const con = pay.contractId ? contracts.find((c) => c.id === pay.contractId) : undefined;
@@ -726,7 +830,8 @@ export function ownerUnitNet(
       transferred += amt;
     }
   });
-  return { income, expenses, commission, transferred, net: income - expenses - commission - transferred };
+  const keyHolderFees = keyHolderFeeCharges(agreements, units, ownerUnits, asOf).reduce((a, c) => a + c.amount, 0) - keyHolderPaid;
+  return { income, expenses, commission, transferred, keyHolderFees, net: income - expenses - commission - transferred - keyHolderFees };
 }
 
 export type { ExpenseCategory };

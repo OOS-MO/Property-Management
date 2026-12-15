@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal } from '../../components/ui/Modal';
 import { Badge } from '../../components/ui/feedback';
 import { Button, Divider, Field, FormRow, Input, Select, Textarea } from '../../components/ui/primitives';
+import { Combobox } from '../../components/ui/Combobox';
 import { useDataStore } from '../../store/data';
 import { useSettingsStore } from '../../store/settings';
 import { useLangStore, t } from '../../lib/i18n';
@@ -61,9 +62,26 @@ export function ContractForm({
   const [nationality, setNationality] = useState<'egyptian' | 'foreign' | ''>(
     c?.tenantNationality || '',
   );
-  const [clauseMode, setClauseMode] = useState<'bilingual' | 'english'>(
+  const [clauseMode, setClauseMode] = useState<'bilingual' | 'english' | 'arabic'>(
     c?.clauseMode || 'bilingual',
   );
+  // explicit link to the client directory (picked from the Tenant Name list)
+  const [clientId, setClientId] = useState<string>(c?.clientId || '');
+
+  const pickClient = (id: string) => {
+    const cl = clients.find((x) => x.id === id);
+    if (!cl) return;
+    setClientId(cl.id);
+    setTenant(cl.name || '');
+    if (cl.phone) setPhone(cl.phone);
+    if (cl.email) setEmail(cl.email);
+    if (cl.nationality) {
+      nationalityTouched.current = true;
+      setNationality(cl.nationality);
+      // keep an explicit Arabic-only choice; otherwise follow the nationality default
+      setClauseMode((m) => (m === 'arabic' ? m : cl.nationality === 'foreign' ? 'english' : 'bilingual'));
+    }
+  };
   const nationalityTouched = useRef(!!c?.tenantNationality);
 
   // auto-default the nationality (and thus the clause mode) from the linked
@@ -94,8 +112,10 @@ export function ContractForm({
   // back to the standard template when the set is empty
   const baseClauses = useMemo(() => {
     if (c && Array.isArray(c.clauses) && c.clauses.length) return c.clauses;
-    const wanted = clauseMode === 'english' ? 'eg_en' : 'eg_ar_en';
-    const setClauses = clauseTemplates.filter((x) => (x.templateSet || 'standard') === wanted);
+    const wanted = clauseMode === 'english' ? 'eg_en' : clauseMode === 'arabic' ? 'eg_ar' : 'eg_ar_en';
+    let setClauses = clauseTemplates.filter((x) => (x.templateSet || 'standard') === wanted);
+    // no Arabic-only set loaded yet → reuse the bilingual Egyptian set (rendered in Arabic only)
+    if (!setClauses.length && clauseMode === 'arabic') setClauses = clauseTemplates.filter((x) => x.templateSet === 'eg_ar_en');
     const source = setClauses.length ? setClauses : clauseTemplates;
     return buildClauseSnapshot(source);
   }, [c, clauseTemplates, clauseMode]);
@@ -170,13 +190,13 @@ export function ContractForm({
       type,
       amount: type === 'long' ? rentN : totalN,
       deposit: Number(deposit) || 0,
-      paymentDay: Number(payday) || 1,
+      paymentDay: Number(payday) || 0,
       currency: settings.currency || 'EGP',
     };
     const clauses: Clause[] = baseClauses.map((cl, i) => ({
       title: cl.title,
       autoKey: cl.autoKey || '',
-      text: cl.locked ? clauseAutoText(cl, ctx, (clauseMode === 'english' ? 'en' : 'bilingual') as ClauseLang) : (clauseTexts[i] ?? '').trim(),
+      text: cl.locked ? clauseAutoText(cl, ctx, (clauseMode === 'english' ? 'en' : clauseMode === 'arabic' ? 'ar' : 'bilingual') as ClauseLang) : (clauseTexts[i] ?? '').trim(),
       locked: !!cl.locked,
       required: !!cl.required,
     }));
@@ -187,7 +207,7 @@ export function ContractForm({
       clients.find((cl) => phone.trim() && cl.phone && norm(cl.phone) === norm(phone)) ||
       clients.find((cl) => tenant.trim() && cl.name && cl.name.trim().toLowerCase() === tenant.trim().toLowerCase());
     const data: Record<string, unknown> = {
-      clientId: matchedClient?.id || null,
+      clientId: (clientId && clients.some((x) => x.id === clientId) ? clientId : matchedClient?.id) || null,
       contractNo: prev ? prev.contractNo : nextContractNo(contracts),
       unitId,
       tenantName: tenant.trim(),
@@ -295,7 +315,22 @@ export function ContractForm({
 
       <FormRow>
         <Field label={`${t('tenantName')} *`}>
-          <Input value={tenant} onChange={(e) => setTenant(e.target.value)} />
+          <Combobox
+            value={tenant}
+            placeholder={t('pickClientL')}
+            items={clients
+              .slice()
+              .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
+              .map((cl) => ({ key: cl.id, title: cl.name || '—', subtitle: [cl.clientCode, cl.phone].filter(Boolean).join(' · ') }))}
+            filter={(it, q) => `${it.title} ${it.subtitle || ''}`.toLowerCase().includes(q)}
+            onPick={pickClient}
+            onQuery={(q) => {
+              setTenant(q);
+              // free typing breaks the explicit link unless it still equals the picked client
+              if (clientId && clients.find((x) => x.id === clientId)?.name !== q) setClientId('');
+            }}
+          />
+          {clientId && <div className="text-[10.5px] text-green mt-1">✓ {t('clientLinkedL')}</div>}
         </Field>
         <Field label={t('tenantPhone')}>
           <Input type="tel" dir="ltr" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+20 …" />
@@ -357,14 +392,12 @@ export function ContractForm({
         </Field>
         {type === 'long' && (
           <Field label={t('paymentDay')}>
-            <Input
-              type="number"
-              min="1"
-              max="28"
-              value={payday}
-              onChange={(e) => setPayday(e.target.value)}
-              placeholder={t('paymentDayBlankHint')}
-            />
+            <Select value={payday} onChange={(e) => setPayday(e.target.value)}>
+              <option value="">{t('paymentDayBlankHint')}</option>
+              {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                <option key={d} value={String(d)}>{d}</option>
+              ))}
+            </Select>
           </Field>
         )}
       </FormRow>
@@ -387,8 +420,9 @@ export function ContractForm({
           </Select>
         </Field>
         <Field label={t('clauseModeL')}>
-          <Select value={clauseMode} onChange={(e) => setClauseMode(e.target.value as 'bilingual' | 'english')}>
+          <Select value={clauseMode} onChange={(e) => setClauseMode(e.target.value as 'bilingual' | 'english' | 'arabic')}>
             <option value="bilingual">{t('bilingualModeL')}</option>
+            <option value="arabic">{t('arabicModeL')}</option>
             <option value="english">{t('englishModeL')}</option>
           </Select>
         </Field>

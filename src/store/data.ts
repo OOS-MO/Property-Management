@@ -3,7 +3,7 @@ import { registerCommissionDataSource } from '../lib/schedule';
 import { collection, getDocs } from 'firebase/firestore';
 import { db, isLocalMode, NS } from '../firebase/client';
 import { readLocalCollection } from '../lib/localDatabase';
-import type { Client, ClauseTemplate, Contract, ExpenseCategory, OwnerAgreement, Reservation, Unit, User } from '../types/models';
+import type { Client, ClauseTemplate, Contract, ExpenseCategory, Owner, OwnerAgreement, Reservation, Unit, User } from '../types/models';
 
 /* ============================================================
    DATA STORE — read-economy strategy (Spark plan):
@@ -20,6 +20,7 @@ const REFERENCE_COLS = [
   'clients',
   'contracts',
   'owner_agreements',
+  'owners',
   'reservations',
   'expense_categories',
   'contract_clauses',
@@ -33,6 +34,7 @@ interface DataState {
   clients: Client[];
   contracts: Contract[];
   agreements: OwnerAgreement[];
+  owners: Owner[];
   reservations: Reservation[];
   expenseCategories: ExpenseCategory[];
   clauseTemplates: ClauseTemplate[];
@@ -57,6 +59,7 @@ export const useDataStore = create<DataState>((set, get) => ({
   clients: [],
   contracts: [],
   agreements: [],
+  owners: [],
   reservations: [],
   expenseCategories: [],
   clauseTemplates: [],
@@ -65,11 +68,12 @@ export const useDataStore = create<DataState>((set, get) => ({
   loadAll: async () => {
     set({ sync: 'syncing' });
     try {
-      const [units, clients, contracts, agreements, reservations, expenseCategories, clauseTemplates] = await Promise.all([
+      const [units, clients, contracts, agreements, owners, reservations, expenseCategories, clauseTemplates] = await Promise.all([
         fetchCol<Unit>('units'),
         fetchCol<Client>('clients'),
         fetchCol<Contract>('contracts'),
         fetchCol<OwnerAgreement>('owner_agreements'),
+        fetchCol<Owner>('owners'),
         fetchCol<Reservation>('reservations'),
         fetchCol<ExpenseCategory>('expense_categories'),
         fetchCol<ClauseTemplate>('contract_clauses'),
@@ -79,6 +83,7 @@ export const useDataStore = create<DataState>((set, get) => ({
         clients,
         contracts,
         agreements,
+        owners,
         reservations,
         expenseCategories,
         clauseTemplates,
@@ -109,6 +114,9 @@ export const useDataStore = create<DataState>((set, get) => ({
           break;
         case 'owner_agreements':
           set({ agreements: await fetchCol<OwnerAgreement>('owner_agreements') });
+          break;
+        case 'owners':
+          set({ owners: await fetchCol<Owner>('owners') });
           break;
         case 'reservations':
           set({ reservations: await fetchCol<Reservation>('reservations') });

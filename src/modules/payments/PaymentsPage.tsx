@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Printer, Pencil, Trash2, Search, FileDown, TrendingDown, TrendingUp } from 'lucide-react';
+import { Printer, Pencil, Ban, Search, FileDown, TrendingDown, TrendingUp } from 'lucide-react';
 import { useDataStore } from '../../store/data';
 import { useAuthStore } from '../../store/auth';
 import { useSettingsStore } from '../../store/settings';
@@ -9,7 +9,8 @@ import { fmtDate, fmtMoney } from '../../lib/format';
 import { unitCode } from '../../lib/codes';
 import { fetchPaymentsInRange } from '../../services/queries';
 import { catLabel, expenseCategoryName } from '../../services/payments';
-import { fsDelete } from '../../services/firestore';
+import { fsUpdate } from '../../services/firestore';
+import { logAudit } from '../../services/audit';
 import { invalidatePaymentsCache } from '../../store/paymentsCache';
 import { confirmDialog } from '../../components/ui/Confirm';
 import { Badge, StatCard, Tabs } from '../../components/ui/feedback';
@@ -45,13 +46,14 @@ export function PaymentsPage() {
   const [rows, setRows] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [showVoided, setShowVoided] = useState(false);
   const [form, setForm] = useState<{ open: boolean; editing?: Payment; prefill?: { contractId?: string; type?: 'income' | 'expense' | 'owner_share' } }>({ open: false });
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const { from, to } = rangeFrom(rangeKey);
-      const list = await fetchPaymentsInRange(from, to, rangeKey === 'all' ? 1000 : 500);
+      const list = await fetchPaymentsInRange(from, to, rangeKey === 'all' ? 1000 : 500, true);
       setRows(list);
     } catch (e) {
       console.error(e);
@@ -70,6 +72,7 @@ export function PaymentsPage() {
     return rows
       .filter((p) => {
         if (p.type !== type) return false;
+        if (p.voided && !showVoided) return false;
         if (!f) return true;
         const c = p.clientId ? getClient(p.clientId) : undefined;
         const u = p.unitId ? units.find((x) => x.id === p.unitId) : undefined;
@@ -80,23 +83,42 @@ export function PaymentsPage() {
       .sort((a, b) => (b.date || '').localeCompare(a.date || '') || String(b.receiptNo || '').localeCompare(String(a.receiptNo || '')));
   };
 
+  const activeRows = useMemo(() => rows.filter((p) => !p.voided), [rows]);
   const totals = useMemo(() => {
-    const income = rows.filter((p) => p.type === 'income').reduce((a, p) => a + Number(p.amount || 0), 0);
-    const exp = rows.filter((p) => p.type === 'expense').reduce((a, p) => a + Number(p.amount || 0), 0);
-    const payouts = rows.filter((p) => p.type === 'owner_share').reduce((a, p) => a + Number(p.amount || 0), 0);
+    const income = activeRows.filter((p) => p.type === 'income').reduce((a, p) => a + Number(p.amount || 0), 0);
+    const exp = activeRows.filter((p) => p.type === 'expense').reduce((a, p) => a + Number(p.amount || 0), 0);
+    const payouts = activeRows.filter((p) => p.type === 'owner_share').reduce((a, p) => a + Number(p.amount || 0), 0);
     return { income, exp, payouts };
-  }, [rows]);
+  }, [activeRows]);
 
-  const remove = async (p: Payment) => {
-    const ok = await confirmDialog(t('deletePaymentQ'), true);
-    if (!ok) return;
+  /** payments are never deleted: a void keeps the record + receipt number and is audited */
+  const voidPayment = async (p: Payment) => {
+    if (!(await confirmDialog(t('voidPaymentQ'), true))) return;
+    const reason = (window.prompt(t('voidReasonPrompt')) || '').trim();
+    if (!reason) {
+      toast(t('voidReasonRequired'), 'error');
+      return;
+    }
     try {
-      await fsDelete('payments', p.id);
+      await fsUpdate('payments', p.id, {
+        voided: true,
+        voidedAt: new Date().toISOString(),
+        voidedBy: currentUser?.name || currentUser?.username || '',
+        voidReason: reason,
+      });
+      await logAudit({
+        action: 'delete',
+        entity: 'payments',
+        entityId: p.id,
+        reason,
+        summary: `${p.receiptNo || p.id} · ${p.type} · ${p.amount}`,
+        snapshot: JSON.stringify(p),
+      });
       invalidatePaymentsCache();
-      toast(t('paymentDeleted'), 'success');
+      toast(t('paymentVoided'), 'success');
       load();
     } catch (e) {
-      toast('Delete failed: ' + (e as Error).message, 'error');
+      toast('Void failed: ' + (e as Error).message, 'error');
     }
   };
 
@@ -104,7 +126,7 @@ export function PaymentsPage() {
 
   const paymentsTable = (type: 'income' | 'expense') => {
     const list = filterRows(type);
-    const total = list.reduce((a, p) => a + Number(p.amount || 0), 0);
+    const total = list.filter((p) => !p.voided).reduce((a, p) => a + Number(p.amount || 0), 0);
     return (
       <>
         <div className="flex flex-wrap items-center gap-2.5 mb-3">
@@ -149,7 +171,7 @@ export function PaymentsPage() {
                   const c = p.clientId ? getClient(p.clientId) : undefined;
                   const u = p.unitId ? units.find((x) => x.id === p.unitId) : undefined;
                   return (
-                    <tr key={p.id} className="hover:bg-surface2/60">
+                    <tr key={p.id} className={`hover:bg-surface2/60 ${p.voided ? 'opacity-50 line-through' : ''}`} title={p.voided ? `${t('voidedL')}: ${p.voidReason || ''}` : undefined}>
                       <Td mono>{fmtDate(p.date)}</Td>
                       <Td mono>
                         <span className="text-[12px] font-semibold">{p.receiptNo || '—'}</span>
@@ -174,12 +196,16 @@ export function PaymentsPage() {
                           <IconBtn title={t('print')} onClick={() => printPaymentReceipt(p)}>
                             <Printer size={15} />
                           </IconBtn>
-                          <IconBtn title={t('edit')} onClick={() => setForm({ open: true, editing: p })}>
-                            <Pencil size={15} />
-                          </IconBtn>
-                          <IconBtn title={t('del')} danger onClick={() => remove(p)}>
-                            <Trash2 size={15} />
-                          </IconBtn>
+                          {!p.voided && (
+                            <>
+                              <IconBtn title={t('edit')} onClick={() => setForm({ open: true, editing: p })}>
+                                <Pencil size={15} />
+                              </IconBtn>
+                              <IconBtn title={t('voidL')} danger onClick={() => voidPayment(p)}>
+                                <Ban size={15} />
+                              </IconBtn>
+                            </>
+                          )}
                         </div>
                       </Td>
                     </tr>
@@ -205,6 +231,10 @@ export function PaymentsPage() {
           {t('nav_payments')} <span className="text-[12px] font-semibold text-ink3 ms-1">{settings.currency || 'EGP'}</span>
         </h1>
         <div className="flex items-center gap-2">
+          <label className="flex items-center gap-1.5 text-[12px] text-ink2 cursor-pointer">
+            <input type="checkbox" checked={showVoided} onChange={(e) => setShowVoided(e.target.checked)} className="accent-[var(--accent)]" />
+            {t('showVoided')}
+          </label>
           <select
             value={rangeKey}
             onChange={(e) => setRangeKey(e.target.value as RangeKey)}
@@ -229,9 +259,9 @@ export function PaymentsPage() {
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-        <StatCard tone="green" label={t('totalIncomeT')} value={fmtMoney(totals.income)} sub={`${rows.filter((p) => p.type === 'income').length} ${t('receipt')}`} />
-        <StatCard tone="red" label={t('totalExpensesT')} value={fmtMoney(totals.exp)} sub={`${rows.filter((p) => p.type === 'expense').length} ${t('expensesT')}`} />
-        <StatCard tone="amber" label={t('paidToOwnerT')} value={fmtMoney(totals.payouts)} sub={`${rows.filter((p) => p.type === 'owner_share').length} ${t('payoutToOwner')}`} />
+        <StatCard tone="green" label={t('totalIncomeT')} value={fmtMoney(totals.income)} sub={`${activeRows.filter((p) => p.type === 'income').length} ${t('receipt')}`} />
+        <StatCard tone="red" label={t('totalExpensesT')} value={fmtMoney(totals.exp)} sub={`${activeRows.filter((p) => p.type === 'expense').length} ${t('expensesT')}`} />
+        <StatCard tone="amber" label={t('paidToOwnerT')} value={fmtMoney(totals.payouts)} sub={`${activeRows.filter((p) => p.type === 'owner_share').length} ${t('payoutToOwner')}`} />
         <StatCard tone="teal" label={t('netCash')} value={fmtMoney(totals.income - totals.exp - totals.payouts)} sub={t('inMinusOut')} />
       </div>
 

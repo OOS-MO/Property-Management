@@ -68,9 +68,11 @@ export function LoginScreen() {
             <span>{isLocalMode ? t('localMode') : statusText === 'connecting' ? t('connecting') : t('cloudConnected')}</span>
           </div>
 
-          <p className="text-center text-[11px] text-ink3">
-            {t('defaultAdmin')}: <span className="mono">admin</span> / <span className="mono">admin123</span>
-          </p>
+          {isLocalMode && (
+            <p className="text-center text-[11px] text-ink3">
+              {t('defaultAdmin')}: <span className="mono">admin</span> / <span className="mono">admin123</span>
+            </p>
+          )}
 
           <div className="flex justify-center gap-1.5 pt-1">
             <div className="flex rounded-full border border-line2 overflow-hidden text-[11.5px] font-bold">

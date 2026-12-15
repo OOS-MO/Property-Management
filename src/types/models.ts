@@ -9,8 +9,22 @@ import type { Timestamp } from 'firebase/firestore';
 export type ManagementType = 'full' | 'key_holder' | 'marketing';
 export type UnitStatus = 'active' | 'owner_stay' | 'maintenance' | 'inactive';
 
+/** permanent owner record — units and agreements point to it via ownerId.
+ *  ownerName/ownerPhone on those records stay as a denormalised snapshot. */
+export interface Owner {
+  id: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  notes?: string;
+  /** earlier spellings / names — keeps old payments (tagged by name) attached */
+  aliases?: string[];
+  createdAt?: Timestamp;
+}
+
 export interface Unit {
   id: string;
+  ownerId?: string;
   code?: string; // MB1-2-15 = Building-Floor-UnitNo (unique, Latin)
   name?: string; // kept in sync with code (legacy views)
   governorate?: string;
@@ -25,6 +39,8 @@ export interface Unit {
   ownerEmail?: string;
   emergencyPhone2?: string;
   managementType?: ManagementType;
+  /** person / company holding the unit's keys */
+  keyHolderName?: string;
   commissionShort?: number;
   commissionPct?: number; // legacy
   commissionLong?: number;
@@ -41,6 +57,7 @@ export interface Unit {
 
 export interface OwnerAgreement {
   id: string;
+  ownerId?: string;
   agreementNo?: string; // OA-0001
   unitId: string;
   ownerName?: string;
@@ -55,10 +72,14 @@ export interface OwnerAgreement {
   endDate?: string;
   status?: 'active' | 'ended';
   notes?: string;
+  /** payment day for key-holder fee charges (1-31, clamped to month end). 0 = start date day */
+  paymentDay?: number;
   /** read-only Owner Portal — non-guessable token; enabled + config live on the agreement */
   portalToken?: string;
   portalEnabled?: boolean;
   portalMaskNames?: boolean;
+  /** show the Occupancy Schedule on the portal (undefined = shown, for existing links) */
+  portalShowOccupancy?: boolean;
   portalTokenCreatedAt?: string;
   portalRevokedAt?: string;
   createdAt?: Timestamp;
@@ -111,12 +132,12 @@ export interface Contract {
   rent?: number; // long term monthly
   total?: number; // short term total
   deposit?: number;
-  paymentDay?: number; // 1..28
+  paymentDay?: number; // 1..31 (clamped to month end), 0 = start-date anchor
   commissionPct?: number;
   /** activation timestamp — the first rent invoice posts on this date */
   activatedAt?: string;
   /** contract language mode — auto-set from tenant nationality (Egyptian → bilingual) */
-  clauseMode?: 'bilingual' | 'english';
+  clauseMode?: 'bilingual' | 'english' | 'arabic';
   /** tenant nationality snapshot used to auto-pick the clause mode */
   tenantNationality?: 'egyptian' | 'foreign' | '';
   /** who physically holds the security deposit (manual override; ledger derives from payments) */
@@ -156,6 +177,15 @@ export interface Payment {
   approved?: boolean;
   createdBy?: string;
   createdByUid?: string | null;
+  /** voided payments stay on file (numbering, audit) but count nowhere */
+  voided?: boolean;
+  voidedAt?: string;
+  voidedBy?: string;
+  voidReason?: string;
+  /** withholding tax deducted by the payer: `amount` stays GROSS (settles the invoice),
+   *  cash actually received = amount − withholdingAmount */
+  withholdingRate?: number;
+  withholdingAmount?: number;
   createdAt?: Timestamp;
 }
 
@@ -200,7 +230,7 @@ export interface ClauseTemplate {
   required?: boolean;
   order?: number;
   /** template set: standard | Egyptian lease bilingual (AR+EN) | Egyptian lease English */
-  templateSet?: 'standard' | 'eg_ar_en' | 'eg_en';
+  templateSet?: 'standard' | 'eg_ar_en' | 'eg_en' | 'eg_ar';
 }
 
 export interface User {
@@ -241,6 +271,9 @@ export interface Settings {
   defaultCommissionShort?: number;
   defaultCommissionLong?: number;
   maxExpenseWithoutApproval?: number;
+  /** withholding tax (tax deducted at source by the payer on rent) */
+  withholdingEnabled?: boolean;
+  withholdingRate?: number;
   /** additive: receipt counter cache to keep INC/EXP/TRF numbering gap-free with read-economy */
   receiptCounters?: Record<string, number>;
   [key: string]: unknown;
@@ -263,3 +296,23 @@ export const PERM_KEYS = [
 ] as const;
 
 export type PermKey = (typeof PERM_KEYS)[number];
+
+/** report-level permissions (Settings → System Users → Report Permissions).
+ *  A user needs the `reports` page permission AND the report's own key.
+ *  Legacy users with no rpt_* key at all keep access to every report. */
+export const REPORT_KEYS = [
+  { key: 'rpt_pl', en: 'P&L Summary', ar: 'ملخص الأرباح والخسائر' },
+  { key: 'rpt_income', en: 'Income Statement', ar: 'قائمة الدخل' },
+  { key: 'rpt_expenses', en: 'Expenses Breakdown', ar: 'تفصيل المصروفات' },
+  { key: 'rpt_balance', en: 'Balance Sheet', ar: 'الميزانية العمومية' },
+  { key: 'rpt_ar', en: 'Accounts Receivable', ar: 'الذمم المدينة' },
+  { key: 'rpt_aging', en: 'Aging Analysis', ar: 'تحليل الأعمر' },
+  { key: 'rpt_withholding', en: 'Withholding Tax Report', ar: 'تقرير ضريبة الخصم والإضافة' },
+  { key: 'rpt_owners', en: 'Owners Report', ar: 'تقرير الملاك' },
+  { key: 'rpt_clients', en: 'Clients Report', ar: 'تقرير العملاء' },
+  { key: 'rpt_reservations', en: 'Reservations', ar: 'الحجوزات' },
+  { key: 'rpt_deposits', en: 'Deposits', ar: 'التأمينات' },
+  { key: 'rpt_audit', en: 'Audit Log', ar: 'سجل التدقيق' },
+] as const;
+
+export type ReportKey = (typeof REPORT_KEYS)[number]['key'];

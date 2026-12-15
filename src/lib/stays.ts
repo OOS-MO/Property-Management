@@ -58,23 +58,62 @@ export interface KeyHolderFeeCharge {
   amount: number;
 }
 
-export function keyHolderFeeCharges(agreements: OwnerAgreement[], units: Unit[], unitIds?: string[]): KeyHolderFeeCharge[] {
+/** monthly key-holder fee charges from agreement startDate up to `to` (inclusive).
+ *  Each month generates one charge on the paymentDay (clamped to month end).
+ *  If paymentDay is 0 or missing, the charge date = startDate day-of-month each month.
+ *  If paymentDay > daysInMonth → clamped to last day of that month. */
+export function keyHolderFeeCharges(
+  agreements: OwnerAgreement[],
+  units: Unit[],
+  unitIds?: string[],
+  to?: string
+): KeyHolderFeeCharge[] {
   const ids = unitIds ? new Set(unitIds) : null;
   const out: KeyHolderFeeCharge[] = [];
+  const end = to ? new Date(to + 'T00:00:00') : new Date();
+  // ensure end is month-end for correct iteration
+  end.setHours(12, 0, 0, 0);
+
   agreements.forEach((a) => {
     if (a.managementType !== 'key_holder') return;
     const fee = Number(a.keyHolderFee || 0);
     if (fee <= 0) return;
     if (ids && !ids.has(a.unitId)) return;
     const u = units.find((x) => x.id === a.unitId);
-    out.push({
-      agreementId: a.id,
-      agreementNo: a.agreementNo || '—',
-      unitId: a.unitId,
-      unitCode: u ? unitCode(u) : '—',
-      date: a.startDate || '',
-      amount: fee,
-    });
+    const start = a.startDate ? new Date(a.startDate + 'T00:00:00') : new Date();
+    start.setHours(12, 0, 0, 0);
+    if (start > end) return;
+
+    const paymentDay = a.paymentDay && a.paymentDay > 0 ? a.paymentDay : start.getDate();
+    let cur = new Date(start.getFullYear(), start.getMonth(), paymentDay);
+    cur.setHours(12, 0, 0, 0);
+    // clamp to month end if paymentDay exceeds days in month
+    const clamp = (d: Date) => {
+      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+      return d > last ? last : d;
+    };
+    cur = clamp(cur);
+    // if clamped day < start day and we're in the first month, move to next month
+    if (cur < start) {
+      cur = new Date(cur.getFullYear(), cur.getMonth() + 1, paymentDay);
+      cur.setHours(12, 0, 0, 0);
+      cur = clamp(cur);
+    }
+
+    while (cur <= end) {
+      const iso = cur.toISOString().slice(0, 10);
+      out.push({
+        agreementId: a.id,
+        agreementNo: a.agreementNo || '—',
+        unitId: a.unitId,
+        unitCode: u ? unitCode(u) : '—',
+        date: iso,
+        amount: fee,
+      });
+      cur = new Date(cur.getFullYear(), cur.getMonth() + 1, paymentDay);
+      cur.setHours(12, 0, 0, 0);
+      cur = clamp(cur);
+    }
   });
   return out.sort((x, y) => x.date.localeCompare(y.date));
 }

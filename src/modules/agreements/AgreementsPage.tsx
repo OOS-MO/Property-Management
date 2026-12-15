@@ -6,7 +6,7 @@ import { useLangStore, t } from '../../lib/i18n';
 import { toast } from '../../store/toast';
 import { fmtDate } from '../../lib/format';
 import { unitAddress, unitCode } from '../../lib/codes';
-import { fsDelete } from '../../services/firestore';
+import { deleteAudited } from '../../services/audit';
 import { confirmDialog } from '../../components/ui/Confirm';
 import type { OwnerAgreement } from '../../types/models';
 import { Badge } from '../../components/ui/feedback';
@@ -56,7 +56,7 @@ export function AgreementsPage() {
     const ok = await confirmDialog(t('deleteTxQ'), true);
     if (!ok) return;
     try {
-      await fsDelete('owner_agreements', a.id);
+      await deleteAudited('owner_agreements', a, `${a.agreementNo || a.id} · ${a.ownerName || ''}`);
       setEditing(null);
       toast(t('agreementDeleted'), 'success');
       refresh('owner_agreements');

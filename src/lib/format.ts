@@ -32,6 +32,19 @@ export function fmtMoney(n: number | undefined | null, withCurrency?: boolean, c
   return withCurrency ? `${currency || 'EGP'} ${s}` : s;
 }
 
+/** whole-number money for Dashboard & Reports: `1,000` / `-1,000` (no decimals) */
+export function fmtWhole(n: number | undefined | null, withCurrency?: boolean, currency?: string): string {
+  const v = Math.round(Number(n) || 0);
+  const s = (v === 0 ? 0 : v).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  return withCurrency ? `${currency || 'EGP'} ${s}` : s;
+}
+
+/** colour class for a signed amount: green when positive, red when negative */
+export function signClass(n: number | undefined | null): string {
+  const v = Math.round(Number(n) || 0);
+  return v > 0 ? 'text-green' : v < 0 ? 'text-red' : '';
+}
+
 export function daysBetween(a: string, b: string): number {
   const d1 = new Date(a + 'T00:00:00');
   const d2 = new Date(b + 'T00:00:00');

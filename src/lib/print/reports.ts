@@ -125,6 +125,7 @@ export function printPL(lines: { label: string; amount: number; cls?: string }[]
 export interface BalanceSheetData {
   cash: number;
   receivables: number;
+  withholdingCredit?: number;
   depositsHeld: number;
   ownerPayables: number;
   officeEquity: number;
@@ -134,12 +135,14 @@ export interface BalanceSheetData {
 /** Balance Sheet — assets (cash + receivables) vs liabilities & equity
  *  (deposits held + owner payables + office retained earnings). */
 export function printBalanceSheet(bs: BalanceSheetData, asOf: string, labels: Record<string, string>): void {
-  const totalAssets = bs.cash + bs.receivables;
+  const wht = bs.withholdingCredit || 0;
+  const totalAssets = bs.cash + bs.receivables + wht;
   const totalLiab = bs.depositsHeld + bs.ownerPayables + bs.officeEquity;
 
   const assetRows = [
     [esc(labels.cashOnHand), money(bs.cash), ''],
     [esc(labels.receivables), money(bs.receivables), ''],
+    ...(wht ? [[esc('Withholding tax credit / رصيد ضريبة الخصم'), money(wht), '']] : []),
   ];
   const liabRows = [
     [esc(labels.depositsHeld), money(bs.depositsHeld), ''],
@@ -236,4 +239,10 @@ export function printReservations(
       trs,
     )}`;
   baseDoc(labels.titleEn || 'Reservations & Occupancy', labels.titleAr || 'تقرير الحجوزات', period, inner);
+}
+
+
+/** generic A4 table report (AR, withholding tax …). Cells are pre-escaped HTML. */
+export function printTableReport(titleEn: string, titleAr: string, sub: string, headers: string[], rows: string[][], footCells?: string, summaryHtml = ''): void {
+  baseDoc(titleEn, titleAr, sub, `${summaryHtml}${table(headers, rows, footCells)}`);
 }

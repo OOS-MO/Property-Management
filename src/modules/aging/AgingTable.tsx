@@ -1,7 +1,7 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLangStore, t } from '../../lib/i18n';
-import { fmtDate, fmtMoney } from '../../lib/format';
+import { fmtDate, fmtWhole as fmtMoney } from '../../lib/format';
 import { bucketKey, type AgingEntry } from '../../lib/analytics';
 import { Badge, EmptyState } from '../../components/ui/feedback';
 import { IconBtn, Table, TableWrap, Td, Th } from '../../components/ui/DataTable';

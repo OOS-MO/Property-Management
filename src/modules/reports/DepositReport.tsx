@@ -6,7 +6,7 @@ import { useSettingsStore } from '../../store/settings';
 import { useAuthStore } from '../../store/auth';
 import { useLangStore, t } from '../../lib/i18n';
 import { toast } from '../../store/toast';
-import { fmtDate, fmtMoney, todayISO } from '../../lib/format';
+import { fmtDate, fmtWhole as fmtMoney, todayISO } from '../../lib/format';
 import { unitCode } from '../../lib/codes';
 import { fetchPaymentsInRange } from '../../services/queries';
 import {

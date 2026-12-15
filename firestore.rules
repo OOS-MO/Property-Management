@@ -21,6 +21,11 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // a real, admin-created member (has a profile) — plain sign-up alone gives NO access
+    function isMember() {
+      return signedIn() && exists(/databases/$(database)/documents/oosrental_users/$(request.auth.uid));
+    }
+
     function me() {
       return get(/databases/$(database)/documents/oosrental_users/$(request.auth.uid)).data;
     }
@@ -36,9 +41,9 @@ service cloud.firestore {
     // ---------- users ----------
     match /oosrental_users/{uid} {
       allow read: if signedIn();
-      // · admins create profiles (new-user flow writes AS the admin after re-auth)
-      // · a brand-new auth user may self-create their own profile with role "user" only
-      allow create: if isAdmin() || (request.auth.uid == uid && request.resource.data.role == 'user');
+      // · only admins create profiles (new-user flow writes AS the admin after re-auth)
+      // (first-ever admin: deploy firestore.rules.bootstrap once, then redeploy these rules)
+      allow create: if isAdmin();
       // only admins change profiles; a user can never edit their own role/permissions
       allow update: if isAdmin();
       allow delete: if isAdmin() && request.auth.uid != uid;
@@ -46,55 +51,62 @@ service cloud.firestore {
 
     // ---------- settings ----------
     match /oosrental_settings/{docId} {
-      allow read: if signedIn();
+      allow read: if isMember();
       allow write: if hasPage('settings');
     }
 
     // ---------- business collections ----------
     match /oosrental_units/{id} {
-      allow read: if signedIn();
+      allow read: if isMember();
       allow write: if hasPage('units');
     }
 
     match /oosrental_owner_agreements/{id} {
-      allow read: if signedIn();
+      allow read: if isMember();
       allow write: if hasPage('owner_agreements');
     }
 
+    match /oosrental_owners/{id} {
+      allow read: if isMember();
+      allow write: if hasPage('units') || hasPage('owner_agreements');
+    }
+
+    // ---------- audit log: append-only ----------
+    match /oosrental_audit_log/{id} {
+      allow read: if isAdmin() || hasPage('settings');
+      allow create: if isMember();
+      allow update, delete: if false;
+    }
+
     match /oosrental_contracts/{id} {
-      allow read: if signedIn();
+      allow read: if isMember();
       allow write: if hasPage('contracts');
     }
 
     match /oosrental_clients/{id} {
-      allow read: if signedIn();
+      allow read: if isMember();
       allow write: if hasPage('clients');
     }
 
     match /oosrental_payments/{id} {
-      allow read: if signedIn();
+      allow read: if isMember();
       allow write: if hasPage('payments');
     }
 
     match /oosrental_reservations/{id} {
-      allow read: if signedIn();
+      allow read: if isMember();
       allow write: if hasPage('grid');
     }
 
     match /oosrental_expense_categories/{id} {
-      allow read: if signedIn();
+      allow read: if isMember();
       allow write: if hasPage('settings');
     }
 
     match /oosrental_contract_clauses/{id} {
-      allow read: if signedIn();
+      allow read: if isMember();
       allow write: if hasPage('settings');
     }
 
-    // legacy (kept for compatibility with rental.html data)
-    match /oosrental_owners/{id} {
-      allow read: if signedIn();
-      allow write: if isAdmin();
-    }
   }
 }

@@ -8,7 +8,7 @@ import { toast } from '../../store/toast';
 import { fmtDate, fmtMoney, todayISO } from '../../lib/format';
 import { unitCode } from '../../lib/codes';
 import { clientContracts, clientReport, type ClientReportRow } from '../../lib/analytics';
-import { fsDelete } from '../../services/firestore';
+import { deleteAudited } from '../../services/audit';
 import { confirmDialog } from '../../components/ui/Confirm';
 import { Badge, EmptyState } from '../../components/ui/feedback';
 import { Button } from '../../components/ui/primitives';
@@ -74,10 +74,14 @@ export function ClientsPage() {
       reservations.some((r) => r.clientId === client.id) ||
       contracts.some((c) => c.clientId === client.id) ||
       payments.some((p) => p.clientId === client.id);
-    const ok = await confirmDialog(hasLinks ? t('deleteClientWarn') : t('deleteClientQ'), true);
+    if (hasLinks) {
+      toast(t('clientHasHistory'), 'error');
+      return;
+    }
+    const ok = await confirmDialog(t('deleteClientQ'), true);
     if (!ok) return;
     try {
-      await fsDelete('clients', client.id);
+      await deleteAudited('clients', client, `${client.clientCode || client.id} · ${client.name || ''}`);
       setEditing(null);
       setViewing(null);
       toast(t('clientDeleted'), 'success');

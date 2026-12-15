@@ -1,4 +1,4 @@
-import type { OwnerAgreement, Unit } from '../types/models';
+import type { Owner, OwnerAgreement, Unit } from '../types/models';
 import { unitAddress, unitCode } from './codes';
 
 /* ============================================================
@@ -35,6 +35,8 @@ export function normalizePhone(s?: string | null): string {
 
 export interface OwnerRecord {
   key: string;
+  /** set once the owner exists as a permanent record */
+  ownerId?: string;
   name: string;
   /** every spelling seen — used to find legacy payments tagged by name */
   names: string[];
@@ -44,15 +46,17 @@ export interface OwnerRecord {
   searchText: string;
 }
 
-export function buildOwnerDirectory(agreements: OwnerAgreement[], units: Unit[]): OwnerRecord[] {
-  type Raw = { name: string; phone: string; unitId?: string };
+export function buildOwnerDirectory(agreements: OwnerAgreement[], units: Unit[], owners: Owner[] = []): OwnerRecord[] {
+  type Raw = { name: string; phone: string; unitId?: string; ownerId?: string; linked?: boolean };
   const raws: Raw[] = [];
+  // permanent owners first: legacy (unlinked) records attach to them by name / phone
+  owners.forEach((o) => raws.push({ name: o.name || '', phone: o.phone || '', ownerId: o.id }));
   agreements.forEach((a) => {
-    if (a.ownerName || a.ownerPhone) raws.push({ name: a.ownerName || '', phone: a.ownerPhone || '', unitId: a.unitId });
+    if (a.ownerName || a.ownerPhone) raws.push({ name: a.ownerName || '', phone: a.ownerPhone || '', unitId: a.unitId, ownerId: a.ownerId, linked: !!a.ownerId });
   });
   units.forEach((u) => {
     const name = u.ownerName || u.owner || '';
-    if (name || u.ownerPhone) raws.push({ name, phone: u.ownerPhone || '', unitId: u.id });
+    if (name || u.ownerPhone) raws.push({ name, phone: u.ownerPhone || '', unitId: u.id, ownerId: u.ownerId, linked: !!u.ownerId });
   });
 
   // union-find over name/phone identities
@@ -70,6 +74,8 @@ export function buildOwnerDirectory(agreements: OwnerAgreement[], units: Unit[])
   };
   const idsOf = (r: Raw) => {
     const ids: string[] = [];
+    if (r.ownerId) ids.push('o:' + r.ownerId);
+    if (r.linked) return ids; // linked records are decided by ownerId alone
     const n = normalizeName(r.name);
     const p = normalizePhone(r.phone);
     if (n) ids.push('n:' + n);
@@ -82,12 +88,14 @@ export function buildOwnerDirectory(agreements: OwnerAgreement[], units: Unit[])
     for (let i = 1; i < ids.length; i++) union(ids[0], ids[i]);
   });
 
-  const groups = new Map<string, { names: Map<string, number>; phones: Set<string>; unitIds: Set<string> }>();
+  const groups = new Map<string, { names: Map<string, number>; phones: Set<string>; unitIds: Set<string>; ownerId?: string }>();
   raws.forEach((r) => {
     const ids = idsOf(r);
     if (!ids.length) return;
     const root = find(ids[0]);
-    const g = groups.get(root) || { names: new Map(), phones: new Set(), unitIds: new Set() };
+    const g: { names: Map<string, number>; phones: Set<string>; unitIds: Set<string>; ownerId?: string } =
+      groups.get(root) || { names: new Map(), phones: new Set(), unitIds: new Set() };
+    if (r.ownerId && !g.ownerId) g.ownerId = r.ownerId;
     if (r.name.trim()) g.names.set(r.name.trim(), (g.names.get(r.name.trim()) || 0) + 1);
     if (r.phone.trim()) g.phones.add(r.phone.trim());
     if (r.unitId) g.unitIds.add(r.unitId);
@@ -97,6 +105,7 @@ export function buildOwnerDirectory(agreements: OwnerAgreement[], units: Unit[])
   const unitById = new Map(units.map((u) => [u.id, u]));
   return [...groups.entries()]
     .map(([key, g]) => {
+      const ownerDoc = g.ownerId ? owners.find((o) => o.id === g.ownerId) : undefined;
       const names = [...g.names.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]);
       const unitIds = [...g.unitIds].filter((id) => unitById.has(id));
       const us = unitIds.map((id) => unitById.get(id)!);
@@ -109,7 +118,10 @@ export function buildOwnerDirectory(agreements: OwnerAgreement[], units: Unit[])
       ]
         .join(' ')
         .toLowerCase() + ' ' + names.map(normalizeName).join(' ');
-      return { key, name: names[0] || [...g.phones][0] || '—', names, phones: [...g.phones], unitIds, searchText };
+      // the permanent record's own name always leads
+      if (ownerDoc?.name) names.unshift(ownerDoc.name);
+      const uniqNames = [...new Set([...names, ...(ownerDoc?.aliases || [])])];
+      return { key: g.ownerId ? 'o:' + g.ownerId : key, ownerId: g.ownerId, name: uniqNames[0] || [...g.phones][0] || '—', names: uniqNames, phones: [...g.phones], unitIds, searchText };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 }

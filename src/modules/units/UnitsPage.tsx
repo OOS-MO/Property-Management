@@ -5,7 +5,8 @@ import { useDataStore } from '../../store/data';
 import { useAuthStore } from '../../store/auth';
 import { useLangStore, t } from '../../lib/i18n';
 import { toast } from '../../store/toast';
-import { fsDelete, fsUpdate } from '../../services/firestore';
+import { fsUpdate } from '../../services/firestore';
+import { deleteAudited } from '../../services/audit';
 import { confirmDialog } from '../../components/ui/Confirm';
 import { Badge, type BadgeTone } from '../../components/ui/feedback';
 import { Button } from '../../components/ui/primitives';
@@ -64,10 +65,14 @@ export function UnitsPage() {
 
   const remove = async (u: Unit) => {
     const hasTx = reservations.some((r) => r.unitId === u.id) || contracts.some((c) => c.unitId === u.id);
-    const ok = await confirmDialog(hasTx ? t('deleteUnitWarn') : t('deleteUnitQ'), true);
+    if (hasTx) {
+      toast(t('unitHasHistory'), 'error');
+      return;
+    }
+    const ok = await confirmDialog(t('deleteUnitQ'), true);
     if (!ok) return;
     try {
-      await fsDelete('units', u.id);
+      await deleteAudited('units', u, unitCode(u));
       setEditing(null);
       toast(t('unitDeleted'), 'success');
     } catch (e) {

@@ -125,6 +125,7 @@ export function OwnerPortalPage({ token }: { token: string }) {
           <StatCard tone="orange" label={t('keyHolderFeeCharged')} value={fmtMoney(totals.keyHolderFees)} />
         </div>
 
+        {data.showOccupancy && (
         <div className="bg-surface border border-line rounded-xl shadow-card p-4">
           <div className="flex items-center gap-2 mb-3">
             <CalendarDays size={15} className="text-accent" />
@@ -196,6 +197,7 @@ export function OwnerPortalPage({ token }: { token: string }) {
             </>
           )}
         </div>
+        )}
 
         <div className="bg-surface border border-line rounded-xl shadow-card p-4">
           <div className="flex items-center gap-2 mb-3">
@@ -215,7 +217,8 @@ export function OwnerPortalPage({ token }: { token: string }) {
                         {m.dr > 0 ? `DR ${fmtMoney(m.dr)}` : `CR ${fmtMoney(m.cr)}`}
                       </span>
                     </div>
-                    <div className="text-[12.5px] font-semibold mt-1">{m.desc}</div>
+                    <div className="text-[12.5px] font-semibold mt-1">{m.movement}</div>
+                    {m.desc && <div className="text-[11.5px] text-ink2 mt-0.5">{m.desc}</div>}
                     <div className="text-[11.5px] text-ink3 mt-0.5">
                       {m.unit}
                       {m.receipt ? ` · ${t('receiptN')} ${m.receipt}` : ''}
@@ -236,7 +239,8 @@ export function OwnerPortalPage({ token }: { token: string }) {
                       <th className="text-start font-bold pb-2 pe-3">{t('date')}</th>
                       <th className="text-start font-bold pb-2 pe-3">{t('type')}</th>
                       <th className="text-start font-bold pb-2 pe-3">{t('unit')}</th>
-                      <th className="text-start font-bold pb-2 pe-3">{t('transferMovement')}</th>
+                      <th className="text-start font-bold pb-2 pe-3">{t('movement')}</th>
+                      <th className="text-start font-bold pb-2 pe-3">{t('description')}</th>
                       <th className="text-end font-bold pb-2 pe-3">{t('drL')}</th>
                       <th className="text-end font-bold pb-2 pe-3">{t('crL')}</th>
                       <th className="text-end font-bold pb-2">{t('balanceRunning')}</th>
@@ -248,7 +252,8 @@ export function OwnerPortalPage({ token }: { token: string }) {
                         <td className="py-2 pe-3 mono">{fmtDate(m.date)}</td>
                         <td className="py-2 pe-3">{m.type}</td>
                         <td className="py-2 pe-3 mono font-bold text-accent">{m.unit}</td>
-                        <td className="py-2 pe-3">{m.desc}</td>
+                        <td className="py-2 pe-3 font-semibold">{m.movement}</td>
+                        <td className="py-2 pe-3">{m.desc || '—'}</td>
                         <td className={`py-2 pe-3 text-end mono ${m.dr > 0 ? 'text-red font-bold' : ''}`}>{m.dr > 0 ? fmtMoney(m.dr) : '—'}</td>
                         <td className={`py-2 pe-3 text-end mono ${m.cr > 0 ? 'text-green font-bold' : ''}`}>{m.cr > 0 ? fmtMoney(m.cr) : '—'}</td>
                         <td className="py-2 text-end mono font-bold">

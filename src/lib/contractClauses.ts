@@ -1,6 +1,7 @@
-import type { Clause, Contract, Unit } from '../types/models';
+import type { Clause, ClauseTemplate, Contract, Unit } from '../types/models';
 import { buildClauseSnapshot, clauseAutoText, type ClauseContext, type ClauseLang } from './schedule';
 import { getSettings } from '../store/settings';
+import { hasArabic } from './print/bidi';
 
 /* ============================================================
    CONTRACT CLAUSE RENDERING — shared by the contract preview and
@@ -33,26 +34,61 @@ export function clauseContext(c: Contract, unit?: Unit | null, currency?: string
     type: c.type,
     amount: Number(c.type === 'long' ? c.rent || 0 : c.total || 0),
     deposit: Number(c.deposit || 0),
-    // no explicit payment day → the contract start day is the monthly due day
-    paymentDay: Number(c.paymentDay || (c.dateFrom ? Number(c.dateFrom.slice(8, 10)) : 1)),
+    // 0 = no explicit day → anchored to the contract start date
+    paymentDay: Number(c.paymentDay || 0),
     currency: currency || s.currency || 'EGP',
   };
 }
 
+/** known typos in clauses saved by earlier versions */
+function fixTypos(t: string): string {
+  return t.replace(/يُخطئ/g, 'يُخطِر').replace(/يخطئ/g, 'يُخطِر');
+}
+
+const baseTitle = (t: string) => t.split('/')[0].trim().toLowerCase();
+
+/** keep ONE clause per topic (autoKey, else English title) — the variant that
+ *  matches the contract's template set (bilingual / English). Protects old
+ *  contracts whose snapshot mixed clauses from several template sets. */
+export function pickTemplateSet(list: Clause[], lang: ClauseLang): Clause[] {
+  const score = (cl: Clause) => {
+    const ar = hasArabic(cl.title) || hasArabic(cl.text || '');
+    return lang === 'en' ? (ar ? 1 : 2) : ar ? 2 : 1;
+  };
+  const best = new Map<string, Clause>();
+  list.forEach((cl) => {
+    const key = cl.autoKey || baseTitle(cl.title);
+    const cur = best.get(key);
+    if (!cur || score(cl) > score(cur)) best.set(key, cl);
+  });
+  const keep = new Set(best.values());
+  return list.filter((cl) => keep.has(cl));
+}
+
 /** clauses in display order, auto-filled where locked */
-export function contractClauses(c: Contract, clauseTemplates: Clause[], unit?: Unit | null): RenderedClause[] {
+export function contractClauses(c: Contract, clauseTemplates: ClauseTemplate[], unit?: Unit | null): RenderedClause[] {
+  const lang: ClauseLang = c.clauseMode === 'english' ? 'en' : c.clauseMode === 'arabic' ? 'ar' : 'bilingual';
   const snapshot = Array.isArray(c.clauses) ? c.clauses : [];
-  const source: Clause[] = snapshot.length ? snapshot : buildClauseSnapshot(clauseTemplates);
+  let source: Clause[];
+  if (snapshot.length) {
+    source = snapshot;
+  } else {
+    const wanted = lang === 'en' ? 'eg_en' : lang === 'ar' ? 'eg_ar' : 'eg_ar_en';
+    let inSet = clauseTemplates.filter((x) => (x.templateSet || 'standard') === wanted);
+    if (!inSet.length && lang === 'ar') inSet = clauseTemplates.filter((x) => x.templateSet === 'eg_ar_en');
+    const std = clauseTemplates.filter((x) => (x.templateSet || 'standard') === 'standard');
+    source = buildClauseSnapshot(inSet.length ? inSet : std.length ? std : clauseTemplates);
+  }
+  source = pickTemplateSet(source, lang);
   const ctx = clauseContext(c, unit);
-  const lang: ClauseLang = c.clauseMode === 'english' ? 'en' : 'bilingual';
 
   return source
     .slice()
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
     .map((cl, i) => {
-      const text = cl.locked ? clauseAutoText(cl, ctx, lang) : cl.text || '';
+      const text = fixTypos(cl.locked ? clauseAutoText(cl, ctx, lang) : cl.text || '');
       return {
-        title: cl.title,
+        title: fixTypos(cl.title),
         lines: text
           .split('\n')
           .map((l) => l.trim())

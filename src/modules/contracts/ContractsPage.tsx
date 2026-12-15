@@ -7,7 +7,8 @@ import { toast } from '../../store/toast';
 import { fmtDate, fmtMoney } from '../../lib/format';
 import { unitAddress, unitCode } from '../../lib/codes';
 import { contractDurationLabel } from '../../lib/schedule';
-import { fsDelete, fsUpdate } from '../../services/firestore';
+import { fsUpdate } from '../../services/firestore';
+import { deleteAudited } from '../../services/audit';
 import { fetchPaymentsByContract } from '../../services/queries';
 import { confirmDialog } from '../../components/ui/Confirm';
 import { Badge } from '../../components/ui/feedback';
@@ -53,15 +54,16 @@ export function ContractsPage() {
   }, [contracts, units, filter, statusFilter]);
 
   const remove = async (c: Contract) => {
-    const ok = await confirmDialog(c.status === 'active' ? t('deleteResQ') : t('deleteTxQ'), true);
-    if (!ok) return;
     try {
-      // unlink payments, then delete the contract (same as rental.html)
+      // a contract with recorded payments is never deleted — void the payments first
       const linked = await fetchPaymentsByContract(c.id);
-      for (const p of linked) {
-        await fsUpdate('payments', p.id, { contractId: null });
+      if (linked.length > 0) {
+        toast(t('contractHasPayments'), 'error');
+        return;
       }
-      await fsDelete('contracts', c.id);
+      const ok = await confirmDialog(c.status === 'active' ? t('deleteResQ') : t('deleteTxQ'), true);
+      if (!ok) return;
+      await deleteAudited('contracts', c, `${c.contractNo || c.id} · ${c.tenantName || ''}`);
       setEditing(null);
       setViewing(null);
       toast(t('contractDeleted'), 'success');

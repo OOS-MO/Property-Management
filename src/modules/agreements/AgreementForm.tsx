@@ -8,6 +8,8 @@ import { toast } from '../../store/toast';
 import { todayISO } from '../../lib/format';
 import { agreementOverlaps, nextAgreementNo, unitCode } from '../../lib/codes';
 import { fsAdd, fsUpdate } from '../../services/firestore';
+import { Combobox, type ComboItem } from '../../components/ui/Combobox';
+import { ensureOwner } from '../../services/owners';
 import type { OwnerAgreement, Unit } from '../../types/models';
 
 export function AgreementForm({
@@ -28,12 +30,12 @@ export function AgreementForm({
   const isNew = editing === 'new';
   const a = isNew ? null : editing;
 
-  const initUnitId = a ? a.unitId : prefillUnitId || sorted[0]?.id || '';
+  const initUnitId = a ? a.unitId : prefillUnitId || '';
   const initU: Unit | undefined = units.find((x) => x.id === initUnitId);
 
   const [unitId, setUnitId] = useState(initUnitId);
   /** multi-unit assignment (new agreements only) — one agreement per selected unit */
-  const [selectedUnits, setSelectedUnits] = useState<string[]>(a ? [initUnitId] : [initUnitId]);
+  const [selectedUnits, setSelectedUnits] = useState<string[]>(a ? [initUnitId] : prefillUnitId ? [prefillUnitId] : []);
   const [owner, setOwner] = useState(a ? a.ownerName || '' : initU ? initU.ownerName || initU.owner || '' : '');
   const [phone, setPhone] = useState(a ? a.ownerPhone || '' : initU ? initU.ownerPhone || '' : '');
   const [email, setEmail] = useState(a ? a.ownerEmail || '' : initU ? initU.ownerEmail || '' : '');
@@ -51,6 +53,19 @@ export function AgreementForm({
   const [end, setEnd] = useState(a?.endDate || '');
   const [status, setStatus] = useState<NonNullable<OwnerAgreement['status']>>(a?.status || 'active');
   const [notes, setNotes] = useState(a?.notes || '');
+
+  /** units that can still take an agreement: no overlapping active agreement, not yet chosen */
+  const available: ComboItem[] = sorted
+    .filter((u) => !selectedUnits.includes(u.id) && !(status === 'active' && agreementOverlaps(agreements, u.id, start, end)))
+    .map((u) => ({ key: u.id, title: unitCode(u), subtitle: u.ownerName || u.owner || '' }));
+
+  const addUnit = (id: string) => {
+    setSelectedUnits((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setUnitId((cur) => cur || id);
+    const u = units.find((x) => x.id === id);
+    // first unit chosen → prefill the owner block from it
+    if (u && selectedUnits.length === 0) onUnitChange(id);
+  };
 
   const toggleUnit = (id: string) => {
     setSelectedUnits((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -70,7 +85,7 @@ export function AgreementForm({
   };
 
   const save = async () => {
-    if (!unitId || !start) {
+    if ((!isNew && !unitId) || !start) {
       toast(t('dateRequired'), 'error');
       return;
     }
@@ -91,7 +106,15 @@ export function AgreementForm({
         }
       }
     }
+    let linkedOwnerId: string | undefined;
+    try {
+      linkedOwnerId = await ensureOwner({ name: owner, phone, email });
+    } catch (e) {
+      toast('Owner save failed: ' + (e as Error).message, 'error');
+      return;
+    }
     const base: Record<string, unknown> = {
+      ...(linkedOwnerId ? { ownerId: linkedOwnerId } : {}),
       ownerName: owner.trim(),
       ownerPhone: phone.trim(),
       ownerEmail: email.trim(),
@@ -155,27 +178,27 @@ export function AgreementForm({
         </Field>
         <Field label={`${t('agreementUnit')} *`}>
           {isNew ? (
-            <div className="max-h-36 overflow-auto border border-line rounded-lg p-2 grid grid-cols-2 gap-1">
-              {sorted.map((u) => {
-                const clash = status === 'active' ? agreementOverlaps(agreements, u.id, start, end) : undefined;
-                const checked = selectedUnits.includes(u.id);
-                return (
-                  <label
-                    key={u.id}
-                    className={`flex items-center gap-1.5 text-[12px] px-2 py-1 rounded cursor-pointer ${clash ? 'opacity-50' : 'hover:bg-surface2'}`}
-                    title={clash ? t('unitAlreadyAgreed') + ' ' + (clash.agreementNo || '') : ''}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={!!clash}
-                      onChange={() => toggleUnit(u.id)}
-                      className="w-3.5 h-3.5 accent-[var(--accent)]"
-                    />
-                    <span className="mono font-bold text-accent">{unitCode(u)}</span>
-                  </label>
-                );
-              })}
+            <div className="flex flex-col gap-2">
+              <Combobox
+                value=""
+                items={available}
+                placeholder={t('searchUnitToAdd')}
+                filter={(it, q) => (it.title + ' ' + (it.subtitle || '')).toLowerCase().includes(q.toLowerCase())}
+                onPick={addUnit}
+              />
+              {selectedUnits.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedUnits.map((id) => {
+                    const u = units.find((x) => x.id === id);
+                    return (
+                      <span key={id} className="inline-flex items-center gap-1 bg-accent/10 text-accent rounded-md ps-2 pe-1 py-0.5 text-[12px] mono font-bold">
+                        {u ? unitCode(u) : id}
+                        <button type="button" aria-label="remove" onClick={() => toggleUnit(id)} className="px-1 hover:text-red">×</button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           ) : (
             <Select value={unitId} onChange={(e) => onUnitChange(e.target.value)}>
@@ -188,7 +211,7 @@ export function AgreementForm({
           )}
           {isNew && (
             <div className="text-[11px] text-ink3 mt-1">
-              {t('unitsSelectedL')}: {selectedUnits.filter(Boolean).length} · {t('assignMultiUnitsHint')}
+              {t('unitsSelectedL')}: {selectedUnits.length} · {t('onlyUnitsWithoutAgreementHint')}
             </div>
           )}
         </Field>

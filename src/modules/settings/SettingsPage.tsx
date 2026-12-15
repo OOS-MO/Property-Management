@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Building2, ReceiptText, ScrollText, Coins, Users, Landmark, CreditCard, Link2, DatabaseBackup } from 'lucide-react';
+import { Building2, ReceiptText, ScrollText, Coins, Users, Landmark, CreditCard, Link2, DatabaseBackup, UserSquare } from 'lucide-react';
 import { useAuthStore } from '../../store/auth';
 import { useLangStore, t } from '../../lib/i18n';
 import { Tabs, EmptyState } from '../../components/ui/feedback';
@@ -11,9 +11,11 @@ import { UsersTab } from './UsersTab';
 import { BanksTab, MethodsTab } from './ListsTab';
 import { IntegrationsTab } from './IntegrationsTab';
 import { BackupTab } from './BackupTab';
+import { OwnersTab } from './OwnersTab';
 
 const TABS = [
   { key: 'company', icon: <Building2 size={15} />, label: t('companyInfo') },
+  { key: 'owners', icon: <UserSquare size={15} />, label: t('ownersT') },
   { key: 'expense_cats', icon: <ReceiptText size={15} />, label: t('expenseCatsT') },
   { key: 'clauses', icon: <ScrollText size={15} />, label: t('contractClausesT') },
   { key: 'currency', icon: <Coins size={15} />, label: t('currencyRates') },
@@ -39,6 +41,7 @@ export function SettingsPage() {
 
       <div>
         {tab === 'company' && <CompanyTab />}
+        {tab === 'owners' && <OwnersTab />}
         {tab === 'expense_cats' && <ExpenseCatsTab />}
         {tab === 'clauses' && <ClausesTab />}
         {tab === 'currency' && <CurrencyTab />}
